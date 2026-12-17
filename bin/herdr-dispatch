@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -f "${HOME}/.config/hybrid-workflow/env" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "${HOME}/.config/hybrid-workflow/env"
+  set +a
+fi
+
+usage() {
+  echo "Usage: herdr-dispatch [options] <target_dir> <prompt> [direction]"
+  echo "  direction: right (default) or down"
+  echo ""
+  echo "Options:"
+  echo "  -h, --help             Show this help and exit"
+  echo "      --wait             Wait for the dispatched agent to signal completion"
+  echo "      --timeout <sec>    Timeout in seconds for --wait (default: 300)"
+  echo "      --close            Close the pane after a successful --wait"
+  echo "      --direction <dir>  Pane split direction: right (default) or down"
+  echo "      --worker <profile> Worker: deepseek (default), claude, codex, aider, custom"
+  echo ""
+  echo "Environment:"
+  echo "  HYBRID_WORKER      Default worker profile (overridden by --worker)"
+  echo "  HYBRID_WORKER_CMD  Custom command for --worker custom (prompt as last argument)"
+  echo "  ~/.config/hybrid-workflow/env is sourced if present"
+}
+
+wait_flag=0
+close_flag=0
+timeout=300
+direction_flag=""
+worker_flag=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --wait)
+      wait_flag=1
+      shift
+      ;;
+    --timeout)
+      if [ "$#" -lt 2 ]; then
+        echo "herdr-dispatch: --timeout requires an argument" >&2
+        usage >&2
+        exit 1
+      fi
+      timeout=$2
+      shift 2
+      case "$timeout" in
+        '' | *[!0-9]*)
+          echo "herdr-dispatch: invalid timeout '$timeout' (expected positive integer)" >&2
+          usage >&2
+          exit 1
+          ;;
+      esac
+      if [ "$timeout" -le 0 ]; then
+        echo "herdr-dispatch: invalid timeout '$timeout' (expected positive integer)" >&2
+        usage >&2
+        exit 1
+      fi
+      ;;
+    --close)
+      close_flag=1
+      shift
+      ;;
+    --direction)
+      if [ "$#" -lt 2 ]; then
+        echo "herdr-dispatch: --direction requires an argument" >&2
+        usage >&2
+        exit 1
+      fi
+      direction_flag=$2
+      shift 2
+      case "$direction_flag" in
+        right | down) ;;
+        *)
+          echo "herdr-dispatch: invalid direction '$direction_flag' (expected right or down)" >&2
+          usage >&2
+          exit 1
+          ;;
+      esac
+      ;;
+    --worker)
+      if [ "$#" -lt 2 ]; then
+        echo "herdr-dispatch: --worker requires an argument" >&2
+        usage >&2
+        exit 1
+      fi
+      worker_flag=$2
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "herdr-dispatch: unknown option '$1'" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ -n "${DELEGATE_ACTIVE:-}" ]; then
+  echo "herdr-dispatch: nested delegation blocked (DELEGATE_ACTIVE=${DELEGATE_ACTIVE})" >&2
+  exit 2
+fi
+
+if [ "$#" -lt 2 ]; then
+  usage >&2
+  exit 1
+fi
+
+target_dir=$1
+prompt=$2
+direction=${direction_flag:-${3:-right}}
+
+if [ ! -d "$target_dir" ]; then
+  echo "herdr-dispatch: target directory does not exist: $target_dir" >&2
+  exit 1
+fi
+
+case "$direction" in
+  right | down) ;;
+  *)
+    echo "herdr-dispatch: invalid direction '$direction' (expected right or down)" >&2
+    exit 1
+    ;;
+esac
+
+worker=${worker_flag:-${HYBRID_WORKER:-}}
+if [ -z "$worker" ]; then
+  if [ -n "${HYBRID_WORKER_CMD:-}" ]; then
+    worker=custom
+  else
+    worker=deepseek
+  fi
+fi
+
+case "$worker" in
+  deepseek | claude | codex | aider) ;;
+  custom)
+    if [ -z "${HYBRID_WORKER_CMD:-}" ]; then
+      echo "herdr-dispatch: --worker custom requires HYBRID_WORKER_CMD" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "herdr-dispatch: invalid worker '$worker' (expected deepseek, claude, codex, aider or custom)" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
+
+tmpfile=""
+if [ "$wait_flag" -eq 1 ]; then
+  tmpfile=$(mktemp /tmp/herdr-done-XXXXXX)
+  trap 'rm -f "$tmpfile"' EXIT
+fi
+
+focused_pane=$(herdr pane list | python3 -c '
+import sys, json
+data = json.load(sys.stdin)
+panes = data.get("result", {}).get("panes", [])
+if not panes:
+    sys.exit("herdr-dispatch: no panes found")
+for pane in panes:
+    if pane.get("focused"):
+        print(pane["pane_id"])
+        break
+else:
+    print(panes[0]["pane_id"])
+')
+
+new_pane=$(herdr pane split --pane "$focused_pane" --direction "$direction" | python3 -c '
+import sys, json
+data = json.load(sys.stdin)
+pane = data.get("result", {}).get("pane", {})
+pane_id = pane.get("pane_id")
+if not pane_id:
+    sys.exit("herdr-dispatch: failed to split pane: " + json.dumps(data))
+print(pane_id)
+')
+
+cmd=$(python3 -c '
+import shlex, sys
+profile, target_dir, prompt, tmpfile, custom_cmd = sys.argv[1:6]
+q = shlex.quote
+
+if profile == "deepseek":
+    worker_cmd = "command-code --yolo %s" % q(prompt)
+    if tmpfile:
+        worker_cmd = "HERDR_DONE_FILE=%s %s" % (q(tmpfile), worker_cmd)
+elif profile == "claude":
+    worker_cmd = "claude -p --dangerously-skip-permissions %s" % q(prompt)
+elif profile == "codex":
+    worker_cmd = "codex exec --full-auto %s" % q(prompt)
+elif profile == "aider":
+    worker_cmd = "aider --yes-always --message %s" % q(prompt)
+else:
+    worker_cmd = "%s %s" % (custom_cmd, q(prompt))
+
+line = "cd %s && DELEGATE_ACTIVE=1 %s" % (q(target_dir), worker_cmd)
+if tmpfile:
+    done = q(tmpfile)
+    line = "%s; [ -s %s ] || date +%%s.%%N > %s" % (line, done, done)
+print(line)
+' "$worker" "$target_dir" "$prompt" "$tmpfile" "${HYBRID_WORKER_CMD:-}")
+
+herdr pane send-text "$new_pane" "$cmd" >&2
+herdr pane send-keys "$new_pane" enter >&2
+
+echo "$new_pane"
+
+if [ "$wait_flag" -eq 1 ]; then
+  deadline=$(( $(date +%s) + timeout ))
+  while :; do
+    if [ -s "$tmpfile" ]; then
+      break
+    fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      echo "herdr-dispatch: timed out waiting for completion after ${timeout}s" >&2
+      exit 124
+    fi
+    sleep 1
+  done
+  if [ "$close_flag" -eq 1 ]; then
+    herdr pane close "$new_pane" >&2 || true
+  fi
+fi

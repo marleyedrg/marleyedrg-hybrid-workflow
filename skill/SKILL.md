@@ -1,0 +1,49 @@
+---
+name: hybrid-workflow
+description: >-
+  Runbook declarativo do Hybrid Workflow: despacho via herdr-dispatch, fila em
+  lote com queue.py e checkpoint /compact. Use para 4+ arquivos, 2+ módulos
+  independentes, varreduras, refactors ou features em fatias.
+---
+
+# Hybrid Workflow
+
+Fonte única de verdade para Planejador + Executor (qualquer IA).
+
+## 1. Despacho (`herdr-dispatch --wait`)
+
+Sintaxe: `herdr-dispatch --wait [--worker <perfil>] [--timeout <sec>] [--close] <target_dir> "<prompt>"`
+
+- `--worker`: `deepseek` (padrão), `claude`, `codex`, `aider` ou custom (`HYBRID_WORKER_CMD`); padrão do usuário em `~/.config/hybrid-workflow/env`.
+- `--timeout <sec>`: teto de espera (padrão 300s); só em fatias pesadas.
+- `--close`: fecha o pane ao concluir (tarefas triviais).
+- Prompt ultra-enxuto: caminho do plano + seção/fatia + 1 restrição não-óbvia; nunca repetir o que já está no plano.
+- Antes de concluir: revisar `git diff` e rodar os critérios de aceite no sandbox; falha = máx. 2 tentativas, depois replanejar.
+
+## 2. Fila em Lote (`scripts/queue.py`)
+
+- **Gatilho:** 4+ arquivos ou 2+ módulos independentes.
+- **Plano único fora do repo:** `## Estado da Fila`, `## Slice t1..tN`, `## Invariantes Críticas`; estado JSON em `<scratch>/hybrid-queue.json` (nunca dentro do repo).
+- **Fluxo:** `init → add → start → validating → done | fail` (com `approve` para `--risk high`).
+- **Marcha:** `serial` (padrão) ou `worktree` (teto 3 simultâneas, apenas itens sem arquivos/contratos em comum).
+
+## 3. Checkpoint `/compact`
+
+- Ao fechar `tN`: validar no sandbox, atualizar `## Estado da Fila`, encerrar o turno pedindo `/compact` antes de `tN+1`.
+- Na retomada, ler apenas: `queue.py status` + `## Estado da Fila` + `## Slice tN+1`.
+- Nunca reler arquivos/diffs de fatias `done`.
+
+## 4. Comandos Rápidos
+
+```bash
+SKILL_DIR="$HOME/.agents/skills/hybrid-workflow"
+STATE="<scratch>/hybrid-queue.json"
+
+python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" init --max-worktrees 3
+python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" add --id t1 --title "..." --files a,b --acceptance "cmd" --risk low
+python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" start --id t1 --mode serial
+python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" validating --id t1
+python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" done --id t1
+python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" fail --id t1 --reason "..."
+python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" status
+```
