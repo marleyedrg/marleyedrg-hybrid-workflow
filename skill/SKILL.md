@@ -18,7 +18,7 @@ Sintaxe: `herdr-dispatch --wait [--worker <perfil>] [--timeout <sec>] [--close] 
 - `--timeout <sec>`: teto de espera (padrão 300s); só em fatias pesadas.
 - `--close`: fecha o pane ao concluir (tarefas triviais).
 - Prompt ultra-enxuto: caminho do plano + seção/fatia + 1 restrição não-óbvia; nunca repetir o que já está no plano.
-- Antes de concluir: revisar `git diff` e rodar os critérios de aceite no sandbox; falha = máx. 2 tentativas, depois replanejar.
+- Antes de concluir: revisar `git diff` e rodar os critérios de aceite localmente; falha = máx. 2 tentativas, depois replanejar.
 
 ## 2. Fila em Lote (`scripts/queue.py`)
 
@@ -26,10 +26,12 @@ Sintaxe: `herdr-dispatch --wait [--worker <perfil>] [--timeout <sec>] [--close] 
 - **Plano único fora do repo:** `## Estado da Fila`, `## Slice t1..tN`, `## Invariantes Críticas`; estado JSON em `<scratch>/hybrid-queue.json` (nunca dentro do repo).
 - **Fluxo:** `init → add → start → validating → done | fail` (com `approve` para `--risk high`).
 - **Marcha:** `serial` (padrão) ou `worktree` (teto 3 simultâneas, apenas itens sem arquivos/contratos em comum).
+- **`--risk` (na dúvida, sobe um nível):** `high` = auth/permissoes, dinheiro/faturamento, schema/migracao de banco, segredos/seguranca, delecao irreversivel ou scripts de infra/instalacao; `medium` = logica de negocio core, contratos de API, concorrencia/estado compartilhado ou refactor com multiplos chamadores; `low` = docs, testes isolados, UI/estilo simples ou arquivos novos sem efeito colateral.
+- **Gate de validacao:** `low` = diff + checks locais; `medium`/`high` = revisao adversarial (plano x git diff) com evidencia `arquivo:linha` e veredito `GO` (`done`), `RESHAPE` (`fail`) ou `KILL` (replan).
 
 ## 3. Checkpoint `/compact`
 
-- Ao fechar `tN`: validar no sandbox, atualizar `## Estado da Fila`, encerrar o turno pedindo `/compact` antes de `tN+1`.
+- Ao fechar `tN`: validar localmente, atualizar `## Estado da Fila`, encerrar o turno pedindo `/compact` antes de `tN+1`.
 - Na retomada, ler apenas: `queue.py status` + `## Estado da Fila` + `## Slice tN+1`.
 - Nunca reler arquivos/diffs de fatias `done`.
 

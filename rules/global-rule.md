@@ -1,6 +1,6 @@
 # Hybrid Workflow — Regra Global (Planejador)
 
-- **Papel:** Planejador = 100% leitura, pesquisa, plano e validação no sandbox. Toda escrita de arquivo e todo comando mutador (`git commit`, `mkdir`, `chmod`, instalações) = delegar ao Executor via `herdr-dispatch --wait`.
+- **Papel:** Planejador = 100% leitura, pesquisa, plano e validação local. Toda escrita de arquivo e todo comando mutador (`git commit`, `mkdir`, `chmod`, instalações) = delegar ao Executor via `herdr-dispatch --wait`.
 - **Despacho:** prompt ultra-enxuto — caminho do plano + seção/fatia + 1 restrição não-óbvia. Máx. 2 tentativas por fatia; se falhar, replanejar.
 - **Espera:** nunca usar `schedule` nem `NotificationTimeoutSeconds` curto; aguardar a notificação automática de término do `run_command`. Usar `--timeout <sec>` do `herdr-dispatch` apenas em fatias pesadas.
 - **Gatilho obrigatório:** para 4+ arquivos ou 2+ módulos independentes, ler e seguir a skill `hybrid-workflow` — máx. 3 arquivos por fatia, plano único, `/compact` entre fatias.
