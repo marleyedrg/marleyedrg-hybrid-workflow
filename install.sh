@@ -8,6 +8,7 @@ PLANNER=gemini
 WORKER=""
 DRY_RUN=0
 UNINSTALL=0
+CHECK=0
 
 usage() {
   cat <<'EOF'
@@ -17,6 +18,7 @@ Options:
   --planner <name>   Planner to configure: gemini (default), claude, codex, none
   --worker <name>    Default executor: deepseek, claude, codex, aider
   --dry-run          Print actions without changing anything
+  --check            Verify installed symlinks/configuration without modifying anything
   --uninstall        Remove the symlinks created by this installer
   -h, --help         Show this help and exit
 EOF
@@ -40,6 +42,10 @@ while [ "$#" -gt 0 ]; do
       ;;
     --dry-run)
       DRY_RUN=1
+      shift
+      ;;
+    --check)
+      CHECK=1
       shift
       ;;
     --uninstall)
@@ -226,6 +232,93 @@ PY
 
 AGENTS_SKILL="$HOME/.agents/skills/hybrid-workflow"
 GEMINI_SKILL="$HOME/.gemini/config/skills/hybrid-workflow"
+
+check_link() {
+  local target=$1
+  local expected=$2
+  local expected_resolved resolved
+  expected_resolved=$(readlink -f "$expected" || true)
+  if [ -z "$expected_resolved" ] || [ ! -e "$expected_resolved" ]; then
+    echo "FAIL: expected target missing: $expected"
+    CHECK_FAILED=1
+    return 0
+  fi
+  if [ ! -L "$target" ]; then
+    echo "FAIL: $target (symlink not found)"
+    CHECK_FAILED=1
+    return 0
+  fi
+  resolved=$(readlink -f "$target" || true)
+  if [ -z "$resolved" ] || [ ! -e "$resolved" ]; then
+    echo "FAIL: $target (broken symlink -> $(readlink "$target" || true))"
+    CHECK_FAILED=1
+    return 0
+  fi
+  if [ "$resolved" != "$expected_resolved" ]; then
+    echo "FAIL: $target -> $resolved (expected $expected_resolved)"
+    CHECK_FAILED=1
+    return 0
+  fi
+  echo "OK: $target -> $resolved"
+}
+
+check_hooks() {
+  local hooks="$HOME/.gemini/config/hooks.json"
+  local detail
+  if [ ! -f "$hooks" ]; then
+    echo "FAIL: hooks.json not found: $hooks"
+    CHECK_FAILED=1
+    return 0
+  fi
+  if detail=$(python3 - "$hooks" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+try:
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception as exc:
+    print(f"invalid JSON: {exc}")
+    raise SystemExit(1)
+if not isinstance(data, dict) or "hybrid-queue-guard" not in data:
+    print("missing key hybrid-queue-guard")
+    raise SystemExit(1)
+PY
+  ); then
+    echo "OK: hooks.json ($hooks)"
+  else
+    echo "FAIL: hooks.json ($hooks): $detail"
+    CHECK_FAILED=1
+  fi
+}
+
+run_check() {
+  CHECK_FAILED=0
+  check_link "$HOME/.local/bin/herdr-dispatch" "$REPO_DIR/bin/herdr-dispatch"
+  check_link "$AGENTS_SKILL" "$REPO_DIR/skill"
+  check_link "$HOME/.agents/skills/hybrid-queue" "$AGENTS_SKILL"
+  case "$PLANNER" in
+    gemini)
+      check_link "$GEMINI_SKILL" "$AGENTS_SKILL"
+      check_link "$HOME/.gemini/config/GEMINI.md" "$REPO_DIR/rules/global-rule.md"
+      check_hooks
+      ;;
+  esac
+  if [ "$CHECK_FAILED" -eq 0 ]; then
+    echo "check: all ok (planner=$PLANNER)"
+    return 0
+  fi
+  echo "check: failed (planner=$PLANNER)"
+  return 1
+}
+
+if [ "$CHECK" -eq 1 ]; then
+  if run_check; then
+    exit 0
+  fi
+  exit 1
+fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
   remove_link "$GEMINI_SKILL"
