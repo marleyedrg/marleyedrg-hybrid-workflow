@@ -12,7 +12,7 @@ import sys
 import tempfile
 from typing import Any
 
-VALID_RISKS = ("low", "high")
+VALID_RISKS = ("low", "medium", "high")
 VALID_MODES = ("serial", "worktree")
 VALID_STATUSES = (
     "na_fila",
@@ -369,6 +369,11 @@ def cmd_validating(args: argparse.Namespace) -> None:
         "Revise o git diff e execute os critérios de aceite no sandbox: "
         + " | ".join(item.get("acceptance", []))
     )
+    if item.get("risk") in ("medium", "high"):
+        print(
+            "Gate adversarial obrigatório: revise plano x git diff com evidência "
+            "arquivo:linha e veredito GO (done), RESHAPE (fail) ou KILL (replan)."
+        )
 
 
 def cmd_done(args: argparse.Namespace) -> None:
