@@ -90,7 +90,10 @@ backup_target() {
   local target=$1
   if [ -e "$target" ] || [ -L "$target" ]; then
     local backup_dir="$HOME/.local/state/hybrid-workflow/backups"
-    local backup="$backup_dir/$(basename "$target").bak.$TS"
+    local rel="${target#"$HOME"/}"
+    rel="${rel#/}"
+    local key="${rel//\//__}"
+    local backup="$backup_dir/${key}.bak.$TS"
     if [ "$DRY_RUN" -eq 1 ]; then
       printf '[dry-run] mkdir -p %s\n' "$backup_dir"
     else
