@@ -34,6 +34,7 @@ Sintaxe: `herdr-dispatch --wait [--worker <perfil>] [--timeout <sec>] [--close] 
 - Ao fechar `tN`: validar localmente, atualizar `## Estado da Fila`, encerrar o turno pedindo `/compact` antes de `tN+1`.
 - Na retomada, ler apenas: `queue.py status` + `## Estado da Fila` + `## Slice tN+1`.
 - Nunca reler arquivos/diffs de fatias `done`.
+- Validacao com saida minima no sucesso (ex.: `git diff --stat`, `pytest -q`) e erro completo em falha; usar subagente leve apenas para localizar arquivos, mantendo leitura direta de codigo critico no Planejador.
 
 ## 4. Comandos Rápidos
 
