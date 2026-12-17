@@ -264,17 +264,19 @@ check_link() {
 
 check_hooks() {
   local hooks="$HOME/.gemini/config/hooks.json"
+  local guard="$HOME/.agents/skills/hybrid-workflow/scripts/hook_guard.py"
   local detail
   if [ ! -f "$hooks" ]; then
     echo "FAIL: hooks.json not found: $hooks"
     CHECK_FAILED=1
     return 0
   fi
-  if detail=$(python3 - "$hooks" <<'PY'
+  if detail=$(python3 - "$hooks" "$guard" <<'PY'
 import json
+import os
 import sys
 
-path = sys.argv[1]
+path, guard = sys.argv[1], sys.argv[2]
 try:
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -284,6 +286,39 @@ except Exception as exc:
 if not isinstance(data, dict) or "hybrid-queue-guard" not in data:
     print("missing key hybrid-queue-guard")
     raise SystemExit(1)
+section = data["hybrid-queue-guard"]
+if not isinstance(section, dict):
+    print("hybrid-queue-guard is not an object")
+    raise SystemExit(1)
+if section.get("enabled") is not True:
+    print(f"hybrid-queue-guard.enabled is not true: {section.get('enabled')!r}")
+    raise SystemExit(1)
+if not os.path.isfile(guard):
+    print(f"hook guard missing: {guard}")
+    raise SystemExit(1)
+
+
+def collect_commands(node):
+    out = []
+    if isinstance(node, dict):
+        if node.get("type") == "command" and isinstance(node.get("command"), str):
+            out.append(node["command"])
+        for value in node.values():
+            out.extend(collect_commands(value))
+    elif isinstance(node, list):
+        for value in node:
+            out.extend(collect_commands(value))
+    return out
+
+
+for event in ("PreInvocation", "PreToolUse", "Stop"):
+    if event not in section:
+        print(f"missing event {event}")
+        raise SystemExit(1)
+    commands = collect_commands(section[event])
+    if not any(guard in cmd for cmd in commands):
+        print(f"{event} does not reference {guard}")
+        raise SystemExit(1)
 PY
   ); then
     echo "OK: hooks.json ($hooks)"
@@ -303,6 +338,12 @@ run_check() {
       check_link "$GEMINI_SKILL" "$AGENTS_SKILL"
       check_link "$HOME/.gemini/config/GEMINI.md" "$REPO_DIR/rules/global-rule.md"
       check_hooks
+      ;;
+    claude)
+      check_link "$HOME/.claude/CLAUDE.md" "$REPO_DIR/rules/global-rule.md"
+      ;;
+    codex)
+      check_link "$HOME/.codex/AGENTS.md" "$REPO_DIR/rules/global-rule.md"
       ;;
   esac
   if [ "$CHECK_FAILED" -eq 0 ]; then
