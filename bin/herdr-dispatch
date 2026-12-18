@@ -19,9 +19,13 @@ usage() {
   echo "      --close            Close the pane after a successful --wait"
   echo "      --direction <dir>  Pane split direction: right (default) or down"
   echo "      --worker <profile> Worker: deepseek (default), claude, codex, aider, custom"
+  echo "      --risk <level>     Risk level: low, medium, high (selects HYBRID_WORKER_LOW/MEDIUM/HIGH)"
   echo ""
   echo "Environment:"
   echo "  HYBRID_WORKER      Default worker profile (overridden by --worker)"
+  echo "  HYBRID_WORKER_LOW  Default worker profile for --risk low"
+  echo "  HYBRID_WORKER_MEDIUM Default worker profile for --risk medium"
+  echo "  HYBRID_WORKER_HIGH Default worker profile for --risk high"
   echo "  HYBRID_WORKER_CMD  Custom command for --worker custom (prompt as last argument)"
   echo "  ~/.config/hybrid-workflow/env is sourced if present"
 }
@@ -31,6 +35,7 @@ close_flag=0
 timeout=300
 direction_flag=""
 worker_flag=""
+risk_flag=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -93,6 +98,23 @@ while [ "$#" -gt 0 ]; do
       worker_flag=$2
       shift 2
       ;;
+    --risk)
+      if [ "$#" -lt 2 ]; then
+        echo "herdr-dispatch: --risk requires an argument" >&2
+        usage >&2
+        exit 1
+      fi
+      risk_flag=$2
+      shift 2
+      case "$risk_flag" in
+        low | medium | high) ;;
+        *)
+          echo "herdr-dispatch: invalid risk '$risk_flag' (expected low, medium or high)" >&2
+          usage >&2
+          exit 1
+          ;;
+      esac
+      ;;
     --)
       shift
       break
@@ -135,7 +157,17 @@ case "$direction" in
     ;;
 esac
 
-worker=${worker_flag:-${HYBRID_WORKER:-}}
+worker=${worker_flag:-}
+if [ -z "$worker" ] && [ -n "$risk_flag" ]; then
+  case "$risk_flag" in
+    low) worker=${HYBRID_WORKER_LOW:-} ;;
+    medium) worker=${HYBRID_WORKER_MEDIUM:-} ;;
+    high) worker=${HYBRID_WORKER_HIGH:-} ;;
+  esac
+fi
+if [ -z "$worker" ]; then
+  worker=${HYBRID_WORKER:-}
+fi
 if [ -z "$worker" ]; then
   if [ -n "${HYBRID_WORKER_CMD:-}" ]; then
     worker=custom

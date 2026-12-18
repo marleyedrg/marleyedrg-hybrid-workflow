@@ -12,9 +12,10 @@ Fonte única de verdade para Planejador + Executor (qualquer IA).
 
 ## 1. Despacho (`herdr-dispatch --wait --close`)
 
-Sintaxe: `herdr-dispatch --wait --close [--worker <perfil>] [--timeout <sec>] <target_dir> "<prompt>"`
+Sintaxe: `herdr-dispatch --wait --close [--worker <perfil>] [--risk <low|medium|high>] [--timeout <sec>] <target_dir> "<prompt>"`
 
 - `--worker`: `deepseek` (padrão), `claude`, `codex`, `aider` ou custom (`HYBRID_WORKER_CMD`); padrão do usuário em `~/.config/hybrid-workflow/env`.
+- `--risk <low|medium|high>`: escolhe o worker por `HYBRID_WORKER_LOW/MEDIUM/HIGH` quando `--worker` não é passado (precedência: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`).
 - `--timeout <sec>`: teto de espera (padrão 300s); só em fatias pesadas.
 - `--close`: obrigatório por padrão para fechar o pane ao concluir (omitir apenas se precisar inspecionar o pane aberto).
 - Prompt ultra-enxuto: caminho do plano + seção/fatia + 1 restrição não-óbvia; nunca repetir o que já está no plano.
@@ -49,4 +50,5 @@ python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" validating --id t1
 python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" done --id t1
 python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" fail --id t1 --reason "..."
 python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" status
+python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" prompt --id t1 [--report <path>]
 ```

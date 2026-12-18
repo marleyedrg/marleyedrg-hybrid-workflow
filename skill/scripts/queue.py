@@ -598,6 +598,36 @@ def cmd_status(args: argparse.Namespace) -> None:
         )
 
 
+def cmd_prompt(args: argparse.Namespace) -> None:
+    state_path = resolve_state_path(args)
+    data = load_state(state_path)
+    item = find_item(data, args.id)
+
+    lines = [
+        f"Objetivo: {item['title']}",
+        f"Risco: {item['risk']}",
+        "Arquivos permitidos: " + ", ".join(item.get("files", [])),
+    ]
+    contracts = item.get("contracts", [])
+    if contracts:
+        lines.append("Contratos: " + ", ".join(contracts))
+    if args.plan:
+        lines.append(f"Plano: {args.plan}")
+    if args.constraint:
+        lines.append(f"Restrição: {args.constraint}")
+    lines.append("Critério de aceite:")
+    for cmd in item.get("acceptance", []):
+        lines.append(f"- {cmd}")
+    if args.report:
+        lines.append(
+            f"Ao final, grave o relatório em {args.report} com o JSON estruturado exato: "
+            '{"status":"success|failed","files_changed":[],"changes":[],'
+            '"tests":{"passed":0,"failed":0},"pending":[]}'
+        )
+    lines.append("Altere apenas os arquivos listados e responda em <= 5 linhas.")
+    print("\n".join(lines))
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -671,6 +701,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_replan.add_argument("--acceptance", action="append", default=None)
     p_replan.add_argument("--risk", choices=VALID_RISKS, default=None)
     p_replan.set_defaults(func=cmd_replan)
+
+    p_prompt = sub.add_parser(
+        "prompt", parents=[common], help="Imprime prompt enxuto (context pruning) para um item."
+    )
+    p_prompt.add_argument("--id", required=True)
+    p_prompt.add_argument("--plan", default=None)
+    p_prompt.add_argument("--constraint", default=None)
+    p_prompt.add_argument("--report", default=None)
+    p_prompt.set_defaults(func=cmd_prompt)
 
     p_status = sub.add_parser("status", parents=[common], help="Exibe status da fila.")
     p_status.add_argument("--json", action="store_true")
