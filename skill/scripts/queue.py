@@ -624,7 +624,13 @@ def cmd_prompt(args: argparse.Namespace) -> None:
             '{"status":"success|failed","files_changed":[],"changes":[],'
             '"tests":{"passed":0,"failed":0},"pending":[]}'
         )
-    lines.append("Altere apenas os arquivos listados e responda em <= 5 linhas.")
+    if args.report:
+        lines.append(
+            "Altere apenas os arquivos listados (além do arquivo de relatório) "
+            "e responda em <= 5 linhas."
+        )
+    else:
+        lines.append("Altere apenas os arquivos listados e responda em <= 5 linhas.")
     print("\n".join(lines))
 
 
