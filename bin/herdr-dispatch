@@ -263,6 +263,39 @@ if [ "$wait_flag" -eq 1 ]; then
     fi
     sleep 1
   done
+  pane_output=$(herdr pane read --lines 40 --format text --raw "$new_pane" 2>/dev/null || true)
+  if [ -n "$pane_output" ]; then
+    printf '%s\n' "$pane_output" | python3 -c '
+import sys
+
+lines = sys.stdin.read().splitlines()
+while lines and not lines[0].strip():
+    lines.pop(0)
+while lines and not lines[-1].strip():
+    lines.pop()
+
+if lines:
+    start = None
+    for i in range(len(lines) - 1, -1, -1):
+        marker = lines[i].upper()
+        if "RELATÓRIO" in marker or "RELATORIO" in marker:
+            start = i
+            break
+
+    if start is None:
+        block = [line for line in lines if line.strip()][-15:]
+    else:
+        block = []
+        for line in lines[start:]:
+            if line.strip():
+                block.append(line)
+                if len(block) >= 15:
+                    break
+
+    for line in block:
+        print(line)
+' || true
+  fi
   if [ "$close_flag" -eq 1 ]; then
     herdr pane close "$new_pane" >&2 || true
   fi
