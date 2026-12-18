@@ -232,6 +232,179 @@ class QueueV15Tests(unittest.TestCase):
         self.assertIn("record", result.stdout)
         self.assertIn("compacted", result.stdout)
 
+    def test_help_lists_show_record_status_compacted_start(self):
+        result = subprocess.run(
+            [sys.executable, str(QUEUE_PY), "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("show", "record", "status", "compacted", "start"):
+            self.assertIn(name, result.stdout)
+
+    def test_start_retry_dirty_tree_rollback_and_third_attempt_blocks(self):
+        self.init_single()
+        self.add_item("t1")
+        result = self.run_queue(
+            "start", "--id", "t1", "--mode", "serial",
+            "--baseline", self.head, "--repo", str(self.repo),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = self.load_state()
+        self.assertEqual(state["items"][0]["attempts"], 1)
+
+        dirty = self.repo / "a.txt"
+        dirty.write_text("dirty\n", encoding="utf-8")
+        result = self.run_queue("start", "--id", "t1", "--retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            f"rollback (Executor): git reset --hard {self.head}", result.stdout
+        )
+        self.assertIn("(somente na branch de trabalho)", result.stdout)
+        self.assertEqual(dirty.read_text(encoding="utf-8"), "dirty\n")
+        item = self.load_state()["items"][0]
+        self.assertEqual(item["status"], "executando")
+        self.assertEqual(item["attempts"], 2)
+
+        result = self.run_queue("start", "--id", "t1", "--retry")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(
+            "máx. 2 tentativas: replaneje a fatia (revisão tNr2) ou devolva ao usuário",
+            result.stderr,
+        )
+        self.assertEqual(self.load_state()["items"][0]["attempts"], 2)
+
+    def test_start_retry_allowed_from_validating_or_falhou(self):
+        self.init_single()
+        self.add_item("t1")
+        self.assertEqual(
+            self.run_queue(
+                "start", "--id", "t1", "--mode", "serial",
+                "--baseline", self.head, "--repo", str(self.repo),
+            ).returncode,
+            0,
+        )
+        self.assertEqual(self.run_queue("validating", "--id", "t1").returncode, 0)
+        result = self.run_queue("start", "--id", "t1", "--retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            f"rollback (Executor): git reset --hard {self.head}", result.stdout
+        )
+
+        state = self.load_state()
+        state["items"][0]["status"] = "falhou"
+        state["items"][0]["attempts"] = 1
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        result = self.run_queue("start", "--id", "t1", "--retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.load_state()["items"][0]["status"], "executando")
+        self.assertEqual(self.load_state()["items"][0]["attempts"], 2)
+
+    def test_start_retry_allowed_after_fail_with_baseline(self):
+        self.init_single()
+        self.add_item("t1")
+        self.assertEqual(
+            self.run_queue(
+                "start", "--id", "t1", "--mode", "serial",
+                "--baseline", self.head, "--repo", str(self.repo),
+            ).returncode,
+            0,
+        )
+        result = self.run_queue("fail", "--id", "t1", "--reason", "assert falhou")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item = self.load_state()["items"][0]
+        self.assertEqual(item["status"], "na_fila")
+        self.assertEqual(item["attempts"], 1)
+        result = self.run_queue("start", "--id", "t1", "--retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item = self.load_state()["items"][0]
+        self.assertEqual(item["status"], "executando")
+        self.assertEqual(item["attempts"], 2)
+        self.assertIn(
+            f"rollback (Executor): git reset --hard {self.head}", result.stdout
+        )
+
+    def test_init_from_plan_preserves_casos_and_legacy_state_without_casos(self):
+        plan = Path(self.tmp.name) / "plan.md"
+        plan.write_text(
+            "### Slice t1 — Com casos\n"
+            "- **Risk:** low | **Files:** a.py | **Deps:** - | **Contracts:** -\n"
+            "- **Casos:** caso um; caso dois\n"
+            "- **Accept:** pytest -q\n",
+            encoding="utf-8",
+        )
+        result = self.run_queue("init", "--from-plan", str(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.load_state()["items"][0]["casos"], ["caso um", "caso dois"]
+        )
+
+        legacy = {
+            "version": 1,
+            "max_parallel_worktrees": 3,
+            "slices_since_compact": 0,
+            "created_at": "2025-01-01T00:00:00+00:00",
+            "items": [
+                {
+                    "id": "t1",
+                    "title": "Legado",
+                    "files": ["a.py"],
+                    "contracts": [],
+                    "deps": [],
+                    "acceptance": ["pytest -q"],
+                    "risk": "low",
+                    "status": "na_fila",
+                    "mode": None,
+                    "attempts": 0,
+                    "worktree": None,
+                    "notes": "",
+                    "updated_at": "2025-01-01T00:00:00+00:00",
+                }
+            ],
+        }
+        self.state.write_text(json.dumps(legacy), encoding="utf-8")
+        result = self.run_queue("show", "--id", "t1", "--prompt")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Casos:\n", result.stdout)
+        result = self.run_queue("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_show_prompt_includes_casos_dep_contracts_and_rules(self):
+        plan = Path(self.tmp.name) / "plan.md"
+        plan.write_text(
+            "### Slice t1 — Base\n"
+            "- **Risk:** low | **Files:** a.py | **Deps:** - | **Contracts:** -\n"
+            "- **Accept:** pytest -q\n"
+            "### Slice t2 — Dependente\n"
+            "- **Risk:** low | **Files:** b.py | **Deps:** `t1` | **Contracts:** api\n"
+            "- **Casos:** caso um; caso dois\n"
+            "- **Accept:** pytest -q\n",
+            encoding="utf-8",
+        )
+        result = self.run_queue("init", "--from-plan", str(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.run_queue("start", "--id", "t1").returncode, 0)
+        self.run_queue("record", "--id", "t1", "--contract", "api retorna 200")
+        self.assertEqual(self.run_queue("validating", "--id", "t1").returncode, 0)
+        self.assertEqual(self.run_queue("done", "--id", "t1").returncode, 0)
+
+        result = self.run_queue("show", "--id", "t2", "--prompt")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
+        self.assertIn("Casos:", out)
+        self.assertIn("- caso um", out)
+        self.assertIn("- caso dois", out)
+        self.assertIn("Contratos reais de t1: api retorna 200", out)
+        self.assertIn("pode ler outros arquivos", out)
+        self.assertIn("só pode editar", out)
+        self.assertIn("Escreva testes para cada item de Casos:", out)
+        self.assertIn("só adicionar linhas", out)
+        self.assertIn("skip/xfail", out)
+        self.assertIn("Accept", out)
+        self.assertIn("RELATÓRIO", out)
+        for field in ("STATUS", "FILES", "DEVIATIONS", "TESTS", "TESTS_ADDED", "NOTES"):
+            self.assertIn(field, out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -29,6 +29,7 @@ VALID_STATUSES = (
     "aguardando_aprovacao",
     "executando",
     "validando",
+    "falhou",
     "concluido",
     "bloqueado",
 )
@@ -273,20 +274,43 @@ def parse_plan_slices(text: str) -> list[dict[str, Any]]:
     return slices
 
 
+def parse_casos_value(raw: str) -> list[str]:
+    value = strip_plan_token(raw)
+    if not value or value in PLAN_PLACEHOLDER_TOKENS:
+        return []
+    parts = value.split(";") if ";" in value else [value]
+    return [
+        item.strip()
+        for item in parts
+        if item.strip() and item.strip() not in PLAN_PLACEHOLDER_TOKENS
+    ]
+
+
 def parse_slice_fields(lines: list[str]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "risk": "",
         "files": "",
         "deps": "",
         "contracts": "",
+        "casos": [],
         "acceptance": [],
     }
+    in_casos_block = False
     for line in lines:
         stripped = line.strip()
+        if not stripped:
+            continue
         if not (stripped.startswith("- ") or stripped.startswith("* ")):
+            in_casos_block = False
             continue
         body = stripped[2:].strip()
         matches = list(PLAN_FIELD_RE.finditer(body))
+        if not matches:
+            if in_casos_block:
+                value = strip_plan_token(body, keep_inner_backticks=True)
+                if value and value not in PLAN_PLACEHOLDER_TOKENS:
+                    fields["casos"].append(value)
+            continue
         for index, match in enumerate(matches):
             label = match.group("label").strip().lower()
             start = match.end()
@@ -296,8 +320,13 @@ def parse_slice_fields(lines: list[str]) -> dict[str, Any]:
                 value = strip_plan_token(raw_value, keep_inner_backticks=True)
                 if value and value not in PLAN_PLACEHOLDER_TOKENS:
                     fields["acceptance"].append(value)
+            elif label == "casos":
+                fields["casos"].extend(parse_casos_value(raw_value))
             elif label in fields and label != "acceptance":
                 fields[label] = strip_plan_token(raw_value)
+        in_casos_block = any(
+            match.group("label").strip().lower() == "casos" for match in matches
+        )
     return fields
 
 
@@ -357,6 +386,7 @@ def build_items_from_plan(
                 "title": raw_slice["title"],
                 "files": files,
                 "contracts": parse_plan_csv(fields["contracts"]),
+                "casos": fields["casos"],
                 "deps": deps,
                 "acceptance": acceptance,
                 "risk": risk,
@@ -451,6 +481,7 @@ def cmd_add(args: argparse.Namespace) -> None:
         "title": args.title.strip(),
         "files": files,
         "contracts": contracts,
+        "casos": [],
         "deps": deps,
         "acceptance": acceptance,
         "risk": args.risk,
@@ -494,24 +525,36 @@ def cmd_start(args: argparse.Namespace) -> None:
     data = load_state(state_path)
     lookup = items_by_id(data)
     item = find_item(data, args.id)
+    retry = bool(getattr(args, "retry", False))
+    current_attempts = int(item.get("attempts", 0) or 0)
+    has_prior = bool(item.get("baseline")) or current_attempts > 0
 
-    if item["status"] != "na_fila":
+    if retry:
+        if item["status"] == "concluido":
+            fail_cli(f"Não é possível reiniciar '{item['id']}': status atual é 'concluido'.")
+        if item["status"] not in ("na_fila", "executando", "validando", "falhou") and not has_prior:
+            fail_cli(
+                f"Não é possível reiniciar '{item['id']}': status atual é '{item['status']}'."
+            )
+    elif item["status"] != "na_fila":
         fail_cli(
             f"Não é possível iniciar '{item['id']}': status atual é '{item['status']}' "
             "(exige 'na_fila')."
         )
 
-    pending_deps = [
-        f"{dep}({lookup.get(dep, {}).get('status', 'ausente')})"
-        for dep in item.get("deps", [])
-        if lookup.get(dep, {}).get("status") != "concluido"
-    ]
-    if pending_deps:
-        fail_cli(
-            f"Item '{item['id']}' aguarda dependências não concluídas: {', '.join(pending_deps)}."
-        )
+    if not retry or item["status"] == "na_fila":
+        pending_deps = [
+            f"{dep}({lookup.get(dep, {}).get('status', 'ausente')})"
+            for dep in item.get("deps", [])
+            if lookup.get(dep, {}).get("status") != "concluido"
+        ]
+        if pending_deps:
+            fail_cli(
+                f"Item '{item['id']}' aguarda dependências não concluídas: {', '.join(pending_deps)}."
+            )
 
-    running = [it for it in data["items"] if it.get("status") == "executando"]
+    all_running = [it for it in data["items"] if it.get("status") == "executando"]
+    running = [it for it in all_running if it["id"] != item["id"]]
     mode = args.mode
     if mode == "serial":
         running_serial = [it["id"] for it in running if it.get("mode") == "serial"]
@@ -542,18 +585,19 @@ def cmd_start(args: argparse.Namespace) -> None:
         if not baseline_raw:
             fail_cli("--baseline não pode ser vazio.", code=2)
         repo = (getattr(args, "repo", None) or ".").strip() or "."
-        status_proc = subprocess.run(
-            ["git", "-C", repo, "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-        )
-        if status_proc.returncode != 0:
-            fail_cli(
-                f"Erro ao verificar git em '{repo}': {status_proc.stderr.strip()}",
-                code=2,
+        if not retry:
+            status_proc = subprocess.run(
+                ["git", "-C", repo, "status", "--porcelain"],
+                capture_output=True,
+                text=True,
             )
-        if status_proc.stdout.strip():
-            fail_cli("árvore suja: faça commit ou stash antes de iniciar", code=2)
+            if status_proc.returncode != 0:
+                fail_cli(
+                    f"Erro ao verificar git em '{repo}': {status_proc.stderr.strip()}",
+                    code=2,
+                )
+            if status_proc.stdout.strip():
+                fail_cli("árvore suja: faça commit ou stash antes de iniciar", code=2)
         rev_proc = subprocess.run(
             ["git", "-C", repo, "rev-parse", "--verify", f"{baseline_raw}^{{commit}}"],
             capture_output=True,
@@ -562,6 +606,23 @@ def cmd_start(args: argparse.Namespace) -> None:
         if rev_proc.returncode != 0:
             fail_cli(f"baseline inválido: '{baseline_raw}'.", code=2)
         item["baseline"] = rev_proc.stdout.strip()
+
+    if retry:
+        if item.get("baseline"):
+            print(
+                f"rollback (Executor): git reset --hard {item['baseline']} "
+                "(somente na branch de trabalho)"
+            )
+        next_attempt = current_attempts + 1
+        if next_attempt > MAX_ATTEMPTS:
+            fail_cli(
+                f"máx. {MAX_ATTEMPTS} tentativas: replaneje a fatia (revisão tNr2) "
+                "ou devolva ao usuário",
+                code=2,
+            )
+        item["attempts"] = next_attempt
+    elif baseline_raw is not None and current_attempts == 0:
+        item["attempts"] = 1
 
     item["status"] = "executando"
     item["mode"] = mode
@@ -670,7 +731,11 @@ def cmd_fail(args: argparse.Namespace) -> None:
     if not reason:
         fail_cli("--reason não pode ser vazio.")
 
-    item["attempts"] = int(item.get("attempts", 0)) + 1
+    current_attempts = int(item.get("attempts", 0) or 0)
+    if item.get("baseline"):
+        item["attempts"] = max(current_attempts, 1)
+    else:
+        item["attempts"] = current_attempts + 1
     item["mode"] = None
     item["worktree"] = None
     item["updated_at"] = now_iso()
@@ -901,6 +966,7 @@ def cmd_prompt(args: argparse.Namespace) -> None:
     item = find_item(data, args.id)
 
     lines = [
+        f"ID: {item['id']}",
         f"Objetivo: {item['title']}",
         f"Risco: {item['risk']}",
         "Arquivos permitidos: " + ", ".join(item.get("files", [])),
@@ -908,6 +974,11 @@ def cmd_prompt(args: argparse.Namespace) -> None:
     contracts = item.get("contracts", [])
     if contracts:
         lines.append("Contratos: " + ", ".join(contracts))
+    casos = item.get("casos") or []
+    if casos:
+        lines.append("Casos:")
+        for caso in casos:
+            lines.append(f"- {caso}")
     for dep_id in item.get("deps", []):
         dep = lookup.get(dep_id)
         if dep and dep.get("actual_contracts"):
@@ -918,24 +989,34 @@ def cmd_prompt(args: argparse.Namespace) -> None:
         lines.append(f"Plano: {args.plan}")
     if args.constraint:
         lines.append(f"Restrição: {args.constraint}")
-    lines.append("Critério de aceite:")
+    lines.append("Critério de aceite (Accept):")
     for cmd in item.get("acceptance", []):
         lines.append(f"- {cmd}")
     lines.append("Regras de escopo:")
-    lines.append("- Edite apenas os arquivos em Arquivos permitidos.")
+    lines.append(
+        "- Você pode ler outros arquivos; só pode editar os arquivos em "
+        + ", ".join(item.get("files", []))
+        + " (Arquivos permitidos)."
+    )
     lines.append("- Não altere testes fora de Arquivos permitidos.")
-    lines.append("- Execute os critérios de aceite antes de finalizar.")
+    lines.append("- Escreva testes para cada item de Casos: (quando houver).")
+    lines.append(
+        "- Em arquivos de teste existentes, só adicionar linhas "
+        "(nunca remover/alterar asserções)."
+    )
+    lines.append("- Não adicionar skip/xfail em testes.")
+    lines.append("- Rode os critérios de aceite (Accept) antes de finalizar.")
     if args.report:
         lines.append(
             f"Ao final, grave o relatório em {args.report} com o JSON estruturado exato: "
             '{"status":"success|failed","files_changed":[],"changes":[],'
             '"tests":{"passed":0,"failed":0},"pending":[]}'
         )
-        lines.append(
-            "Finalize com RELATÓRIO em <= 10 linhas (alem do arquivo de relatório)."
-        )
-    else:
-        lines.append("Finalize com RELATÓRIO em <= 10 linhas.")
+    lines.append(
+        "Finalize com RELATÓRIO em <= 10 linhas (STATUS, FILES, DEVIATIONS, TESTS, "
+        "TESTS_ADDED, NOTES)"
+        + (", além do arquivo de relatório." if args.report else ".")
+    )
     print("\n".join(lines))
 
 
@@ -997,6 +1078,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--worktree", default=None)
     p_start.add_argument("--baseline", default=None, help="SHA de baseline (exige árvore limpa).")
     p_start.add_argument("--repo", default=".", help="Repositório git para validar baseline.")
+    p_start.add_argument(
+        "--retry",
+        action="store_true",
+        help="Reinicia tentativa de fatia já iniciada/falha sem exigir árvore limpa.",
+    )
     p_start.set_defaults(func=cmd_start)
 
     p_val = sub.add_parser(
@@ -1050,6 +1136,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_prompt.add_argument("--constraint", default=None)
     p_prompt.add_argument("--report", default=None)
     p_prompt.set_defaults(func=cmd_prompt)
+
+    p_show = sub.add_parser(
+        "show",
+        parents=[common],
+        help="Exibe bloco da fatia e prompt de execução (--prompt).",
+    )
+    p_show.add_argument("--id", required=True)
+    p_show.add_argument(
+        "--prompt",
+        action="store_true",
+        help="Inclui prompt de execução com regras de escopo e testes.",
+    )
+    p_show.add_argument("--plan", default=None)
+    p_show.add_argument("--constraint", default=None)
+    p_show.add_argument("--report", default=None)
+    p_show.set_defaults(func=cmd_prompt)
 
     p_status = sub.add_parser("status", parents=[common], help="Exibe status da fila.")
     p_status.add_argument("--json", action="store_true")
