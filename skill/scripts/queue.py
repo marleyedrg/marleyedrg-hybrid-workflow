@@ -9,12 +9,13 @@ import json
 import os
 import posixpath
 import re
+import subprocess
 import sys
 import tempfile
 from typing import Any
 
 VALID_RISKS = ("low", "medium", "high")
-VALID_MODES = ("serial", "worktree")
+VALID_MODES = ("serial", "worktree", "parallel")
 DEFAULT_MAX_FILES_PER_SLICE = 3
 PLAN_PLACEHOLDER_TOKENS = ("-", "—", "–")
 PLAN_SLICE_HEADING_RE = re.compile(
@@ -403,6 +404,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     state = {
         "version": 1,
         "max_parallel_worktrees": args.max_worktrees,
+        "slices_since_compact": 0,
         "created_at": now_iso(),
         "items": items,
     }
@@ -520,7 +522,7 @@ def cmd_start(args: argparse.Namespace) -> None:
             )
     else:
         max_wt = int(data.get("max_parallel_worktrees", DEFAULT_MAX_WORKTREES))
-        running_wt = [it for it in running if it.get("mode") == "worktree"]
+        running_wt = [it for it in running if it.get("mode") in ("worktree", "parallel")]
         if len(running_wt) >= max_wt:
             fail_cli(
                 f"Teto de worktrees paralelas atingido ({len(running_wt)}/{max_wt}): "
@@ -533,6 +535,33 @@ def cmd_start(args: argparse.Namespace) -> None:
             fail_cli(
                 f"Conflito com item em execução '{other['id']}': {'; '.join(reasons)}."
             )
+
+    baseline_raw = getattr(args, "baseline", None)
+    if baseline_raw is not None:
+        baseline_raw = baseline_raw.strip()
+        if not baseline_raw:
+            fail_cli("--baseline não pode ser vazio.", code=2)
+        repo = (getattr(args, "repo", None) or ".").strip() or "."
+        status_proc = subprocess.run(
+            ["git", "-C", repo, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+        )
+        if status_proc.returncode != 0:
+            fail_cli(
+                f"Erro ao verificar git em '{repo}': {status_proc.stderr.strip()}",
+                code=2,
+            )
+        if status_proc.stdout.strip():
+            fail_cli("árvore suja: faça commit ou stash antes de iniciar", code=2)
+        rev_proc = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--verify", f"{baseline_raw}^{{commit}}"],
+            capture_output=True,
+            text=True,
+        )
+        if rev_proc.returncode != 0:
+            fail_cli(f"baseline inválido: '{baseline_raw}'.", code=2)
+        item["baseline"] = rev_proc.stdout.strip()
 
     item["status"] = "executando"
     item["mode"] = mode
@@ -580,9 +609,19 @@ def cmd_done(args: argparse.Namespace) -> None:
     if item["status"] == "concluido":
         print(f"Item '{item['id']}' já estava 'concluido'.")
         return
+    if item.get("baseline") and not item.get("recorded"):
+        fail_cli(
+            f"Item '{item['id']}' tem baseline e exige 'record' (com contratos/desvios) "
+            "ou 'record --none' antes de 'done'.",
+            code=2,
+        )
 
     item["status"] = "concluido"
+    commit = getattr(args, "commit", None)
+    if commit is not None:
+        item["commit"] = commit.strip() or None
     item["updated_at"] = now_iso()
+    data["slices_since_compact"] = int(data.get("slices_since_compact", 0)) + 1
     save_state(state_path, data)
 
     lookup = items_by_id(data)
@@ -636,6 +675,12 @@ def cmd_fail(args: argparse.Namespace) -> None:
     item["worktree"] = None
     item["updated_at"] = now_iso()
     append_note(item, f"[tentativa {item['attempts']}] {reason}")
+
+    if item.get("baseline"):
+        print(
+            f"rollback (Executor): git reset --hard {item['baseline']} "
+            "(somente na branch de trabalho)"
+        )
 
     if item["attempts"] < MAX_ATTEMPTS:
         item["status"] = "na_fila"
@@ -760,6 +805,61 @@ def cmd_replan(args: argparse.Namespace) -> None:
         print("Dependentes desbloqueados: " + ", ".join(unblocked_dependents))
 
 
+def cmd_record(args: argparse.Namespace) -> None:
+    state_path = resolve_state_path(args)
+    data = load_state(state_path)
+    item = find_item(data, args.id)
+    if item["status"] not in ("executando", "validando"):
+        fail_cli(
+            f"Item '{item['id']}' está em '{item['status']}'; "
+            "só é possível registrar record em 'executando' ou 'validando'."
+        )
+
+    contracts = [c.strip() for c in (args.contract or []) if c.strip()]
+    deviations = [d.strip() for d in (args.deviation or []) if d.strip()]
+    if not args.none and not contracts and not deviations:
+        fail_cli("Informe --contract, --deviation ou --none.")
+
+    item["actual_contracts"] = contracts
+    item["deviations"] = deviations
+    item["recorded"] = True
+    item["updated_at"] = now_iso()
+    save_state(state_path, data)
+    print(
+        f"Record registrado em '{item['id']}': contratos={len(contracts)}, "
+        f"desvios={len(deviations)}."
+    )
+
+
+def cmd_compacted(args: argparse.Namespace) -> None:
+    state_path = resolve_state_path(args)
+    data = load_state(state_path)
+    data["slices_since_compact"] = 0
+    data["compacted_at"] = now_iso()
+    save_state(state_path, data)
+    print("Compactação registrada: slices_since_compact=0.")
+
+
+def compute_next_action(data: dict[str, Any]) -> str:
+    lookup = items_by_id(data)
+    for item in data["items"]:
+        if item.get("status") == "executando":
+            return f"continuar '{item['id']}' (executando)"
+    for item in data["items"]:
+        if item.get("status") == "validando":
+            return f"validar '{item['id']}'"
+    for item in data["items"]:
+        if is_ready_to_start(item, lookup):
+            return f"start '{item['id']}'"
+    for item in data["items"]:
+        if item.get("status") == "aguardando_aprovacao":
+            return f"approve '{item['id']}'"
+    for item in data["items"]:
+        if item.get("status") == "bloqueado":
+            return f"replan '{item['id']}'"
+    return "nenhuma ação pendente"
+
+
 def cmd_status(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
     data = load_state(state_path)
@@ -773,25 +873,31 @@ def cmd_status(args: argparse.Namespace) -> None:
         counts[st] = counts.get(st, 0) + 1
 
     summary = ", ".join(f"{st}={counts[st]}" for st in VALID_STATUSES if counts.get(st, 0) > 0)
+    slices_since_compact = int(data.get("slices_since_compact", 0))
     print(
         f"Fila híbrida ({len(data['items'])} itens | "
-        f"max_worktrees={data.get('max_parallel_worktrees', DEFAULT_MAX_WORKTREES)}): "
-        f"{summary or 'vazia'}"
+        f"max_worktrees={data.get('max_parallel_worktrees', DEFAULT_MAX_WORKTREES)} | "
+        f"slices_since_compact={slices_since_compact}): {summary or 'vazia'}"
     )
+    print("id | status | tentativas | baseline | contratos_reais | desvios")
     for item in data["items"]:
-        deps = ",".join(item.get("deps", [])) or "-"
-        mode = item.get("mode") or "-"
-        files = ",".join(item.get("files", []))
+        baseline = item.get("baseline") or ""
+        short_baseline = baseline[:8] if baseline else "-"
+        actual_contracts = len(item.get("actual_contracts") or [])
+        deviations = len(item.get("deviations") or [])
         print(
-            f"- [{item['status']}] {item['id']} | {item['title']} "
-            f"| risk={item['risk']} | mode={mode} | tent={item['attempts']}/{MAX_ATTEMPTS} "
-            f"| deps={deps} | files={files}"
+            f"{item['id']} | {item['status']} | "
+            f"{item.get('attempts', 0)}/{MAX_ATTEMPTS} | {short_baseline} | "
+            f"{actual_contracts} | {deviations}"
         )
+    print(f"next_action: {compute_next_action(data)}")
+    print(f"slices_since_compact: {slices_since_compact}")
 
 
 def cmd_prompt(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
     data = load_state(state_path)
+    lookup = items_by_id(data)
     item = find_item(data, args.id)
 
     lines = [
@@ -802,6 +908,12 @@ def cmd_prompt(args: argparse.Namespace) -> None:
     contracts = item.get("contracts", [])
     if contracts:
         lines.append("Contratos: " + ", ".join(contracts))
+    for dep_id in item.get("deps", []):
+        dep = lookup.get(dep_id)
+        if dep and dep.get("actual_contracts"):
+            lines.append(
+                f"Contratos reais de {dep_id}: " + "; ".join(dep["actual_contracts"])
+            )
     if args.plan:
         lines.append(f"Plano: {args.plan}")
     if args.constraint:
@@ -809,19 +921,21 @@ def cmd_prompt(args: argparse.Namespace) -> None:
     lines.append("Critério de aceite:")
     for cmd in item.get("acceptance", []):
         lines.append(f"- {cmd}")
+    lines.append("Regras de escopo:")
+    lines.append("- Edite apenas os arquivos em Arquivos permitidos.")
+    lines.append("- Não altere testes fora de Arquivos permitidos.")
+    lines.append("- Execute os critérios de aceite antes de finalizar.")
     if args.report:
         lines.append(
             f"Ao final, grave o relatório em {args.report} com o JSON estruturado exato: "
             '{"status":"success|failed","files_changed":[],"changes":[],'
             '"tests":{"passed":0,"failed":0},"pending":[]}'
         )
-    if args.report:
         lines.append(
-            "Altere apenas os arquivos listados (além do arquivo de relatório) "
-            "e responda em <= 5 linhas."
+            "Finalize com RELATÓRIO em <= 10 linhas (alem do arquivo de relatório)."
         )
     else:
-        lines.append("Altere apenas os arquivos listados e responda em <= 5 linhas.")
+        lines.append("Finalize com RELATÓRIO em <= 10 linhas.")
     print("\n".join(lines))
 
 
@@ -881,6 +995,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--id", required=True)
     p_start.add_argument("--mode", choices=VALID_MODES, default="serial")
     p_start.add_argument("--worktree", default=None)
+    p_start.add_argument("--baseline", default=None, help="SHA de baseline (exige árvore limpa).")
+    p_start.add_argument("--repo", default=".", help="Repositório git para validar baseline.")
     p_start.set_defaults(func=cmd_start)
 
     p_val = sub.add_parser(
@@ -892,7 +1008,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_done = sub.add_parser("done", parents=[common], help="Conclui item validado.")
     p_done.add_argument("--id", required=True)
     p_done.add_argument("--force", action="store_true")
+    p_done.add_argument("--commit", default=None, help="SHA do commit de conclusão.")
     p_done.set_defaults(func=cmd_done)
+
+    p_record = sub.add_parser(
+        "record", parents=[common], help="Registra contratos reais e desvios da fatia."
+    )
+    p_record.add_argument("--id", required=True)
+    p_record.add_argument("--contract", action="append", default=None)
+    p_record.add_argument("--deviation", action="append", default=None)
+    p_record.add_argument("--none", action="store_true")
+    p_record.set_defaults(func=cmd_record)
+
+    p_compacted = sub.add_parser(
+        "compacted", parents=[common], help="Zera slices_since_compact após compactação."
+    )
+    p_compacted.set_defaults(func=cmd_compacted)
 
     p_fail = sub.add_parser("fail", parents=[common], help="Registra falha de tentativa.")
     p_fail.add_argument("--id", required=True)
