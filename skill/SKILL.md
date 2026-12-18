@@ -51,4 +51,5 @@ python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" done --id t1
 python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" fail --id t1 --reason "..."
 python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" status
 python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" prompt --id t1 [--report <path>]
+python3 "$SKILL_DIR/scripts/token_audit.py"
 ```

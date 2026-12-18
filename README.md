@@ -46,16 +46,31 @@ HYBRID_WORKER=codex
 Perfis disponíveis: `deepseek` (padrão), `claude`, `codex`, `aider` e custom
 via `HYBRID_WORKER_CMD`. O `--worker` da linha de comando sempre vence o env.
 
+### Roteamento por risco
+
+`--risk <low|medium|high>` escolhe o executor por risco quando `--worker` não é
+passado. Configure os perfis em `~/.config/hybrid-workflow/env`:
+
+```bash
+HYBRID_WORKER_LOW=deepseek
+HYBRID_WORKER_MEDIUM=claude
+HYBRID_WORKER_HIGH=codex
+```
+
+Precedência: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`.
+
 ## Uso
 
 ```bash
-herdr-dispatch --wait <target_dir> "<prompt>"
-herdr-dispatch --wait --worker codex --timeout 900 --close <target_dir> "<prompt>"
+herdr-dispatch --wait --close <target_dir> "<prompt>"
+herdr-dispatch --wait --risk high --worker codex --timeout 900 --close <target_dir> "<prompt>"
 ```
 
-A skill `hybrid-workflow` contém o runbook completo: despacho, fila em lote
-(`queue.py`) e checkpoint `/compact`. Consulte-a para tarefas com 4+ arquivos
-ou 2+ módulos independentes.
+O `--close` é o uso padrão do `--wait`: fecha o pane ao concluir (omita apenas
+para inspecionar o pane aberto). A skill `hybrid-workflow` contém o runbook
+completo: despacho, fila em lote (`queue.py`), checkpoint `/compact` e auditoria
+de tokens (`skill/scripts/token_audit.py`). Consulte-a para tarefas com 4+
+arquivos ou 2+ módulos independentes.
 
 ## Estrutura
 
@@ -65,6 +80,7 @@ rules/global-rule.md      regra global do Planejador (GEMINI.md/CLAUDE.md/AGENTS
 skill/SKILL.md            runbook único do workflow
 skill/scripts/queue.py    fila em lote e travas de estado
 skill/scripts/hook_guard.py  hook de ciclo de vida da fila
+skill/scripts/token_audit.py auditoria somente-leitura de tokens do transcript
 install.sh                instalador portátil e idempotente
 ```
 
