@@ -23,7 +23,12 @@ PLAN_SLICE_HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 PLAN_ANY_HEADING_RE = re.compile(r"^#{1,3}\s+")
-PLAN_FIELD_RE = re.compile(r"\*\*(?P<label>[A-Za-z][A-Za-z ]*):\*\*")
+PLAN_FIELD_RE = re.compile(
+    r"(?<![A-Za-z])(?:\*\*)?"
+    r"(?P<label>risk|files|deps|contracts|casos|accept|acceptance|objetivo)"
+    r"(?:\*\*)?:(?:\*\*)?",
+    re.IGNORECASE,
+)
 VALID_STATUSES = (
     "na_fila",
     "aguardando_aprovacao",
@@ -286,12 +291,22 @@ def parse_casos_value(raw: str) -> list[str]:
     ]
 
 
+def plan_field_matches(body: str) -> list[re.Match[str]]:
+    matches: list[re.Match[str]] = []
+    for match in PLAN_FIELD_RE.finditer(body):
+        prefix = body[: match.start()].rstrip()
+        if not prefix or prefix.endswith("|"):
+            matches.append(match)
+    return matches
+
+
 def parse_slice_fields(lines: list[str]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "risk": "",
         "files": "",
         "deps": "",
         "contracts": "",
+        "objetivo": "",
         "casos": [],
         "acceptance": [],
     }
@@ -300,16 +315,16 @@ def parse_slice_fields(lines: list[str]) -> dict[str, Any]:
         stripped = line.strip()
         if not stripped:
             continue
-        if not (stripped.startswith("- ") or stripped.startswith("* ")):
-            in_casos_block = False
-            continue
-        body = stripped[2:].strip()
-        matches = list(PLAN_FIELD_RE.finditer(body))
+        is_bullet = stripped.startswith("- ") or stripped.startswith("* ")
+        body = stripped[2:].strip() if is_bullet else stripped
+        matches = plan_field_matches(body)
         if not matches:
-            if in_casos_block:
+            if in_casos_block and is_bullet:
                 value = strip_plan_token(body, keep_inner_backticks=True)
                 if value and value not in PLAN_PLACEHOLDER_TOKENS:
                     fields["casos"].append(value)
+            else:
+                in_casos_block = False
             continue
         for index, match in enumerate(matches):
             label = match.group("label").strip().lower()
@@ -384,6 +399,7 @@ def build_items_from_plan(
             {
                 "id": slice_id,
                 "title": raw_slice["title"],
+                "objetivo": fields["objetivo"].strip(),
                 "files": files,
                 "contracts": parse_plan_csv(fields["contracts"]),
                 "casos": fields["casos"],
@@ -611,7 +627,7 @@ def cmd_start(args: argparse.Namespace) -> None:
         if item.get("baseline"):
             print(
                 f"rollback (Executor): git reset --hard {item['baseline']} "
-                "(somente na branch de trabalho)"
+                "&& git clean -fd (somente na branch de trabalho)"
             )
         next_attempt = current_attempts + 1
         if next_attempt > MAX_ATTEMPTS:
@@ -978,9 +994,10 @@ def cmd_prompt(args: argparse.Namespace) -> None:
         "Finalize com RELATÓRIO em <= 10 linhas (STATUS, FILES, DEVIATIONS, TESTS, "
         "TESTS_ADDED, NOTES).",
     ]
+    objetivo = (item.get("objetivo") or "").strip() or item["title"]
     lines += [
         f"ID: {item['id']}",
-        f"Objetivo: {item['title']}",
+        f"Objetivo: {objetivo}",
         f"Risco: {item['risk']}",
         "Arquivos permitidos: " + ", ".join(item.get("files", [])),
     ]

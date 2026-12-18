@@ -416,6 +416,42 @@ class QueueV15Tests(unittest.TestCase):
         self.assertEqual(out1.stdout.split("ID:", 1)[0], out2.stdout.split("ID:", 1)[0])
         self.assertIn("Regras de escopo:", out1.stdout.split("ID:", 1)[0])
 
+    def test_init_from_plan_without_markdown_bold_and_objetivo_in_prompt(self):
+        plan = Path(self.tmp.name) / "plan.md"
+        plan.write_text(
+            "### Slice t1 — Sem negrito\n"
+            "- Files: a.py\n"
+            "- Risk: low\n"
+            "- Objetivo: fazer X\n"
+            "- Accept: pytest -q\n",
+            encoding="utf-8",
+        )
+        result = self.run_queue("init", "--from-plan", str(plan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        item = self.load_state()["items"][0]
+        self.assertEqual(item["id"], "t1")
+        self.assertEqual(item["risk"], "low")
+        self.assertEqual(item["files"], ["a.py"])
+        self.assertEqual(item["objetivo"], "fazer X")
+        result = self.run_queue("show", "--id", "t1", "--prompt")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Objetivo: fazer X", result.stdout)
+
+    def test_start_retry_prints_git_clean_fd(self):
+        self.init_single()
+        self.add_item("t1")
+        result = self.run_queue(
+            "start", "--id", "t1", "--mode", "serial",
+            "--baseline", self.head, "--repo", str(self.repo),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_queue("start", "--id", "t1", "--retry")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            f"rollback (Executor): git reset --hard {self.head} && git clean -fd",
+            result.stdout,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
