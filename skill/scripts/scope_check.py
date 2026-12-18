@@ -9,6 +9,7 @@ import fnmatch
 import json
 import os
 import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -28,10 +29,12 @@ SKIP_MARKERS = (
     "unittest.skip",
     ".skip(",
     ".only(",
-    "xit(",
-    "xdescribe(",
     "@Ignore",
     "t.Skip(",
+)
+SKIP_WORD_MARKERS = (
+    ("xit(", re.compile(r"\bxit\(")),
+    ("xdescribe(", re.compile(r"\bxdescribe\(")),
 )
 RED_TAIL_LINES = 15
 
@@ -194,6 +197,11 @@ def find_skip_markers(added: list[tuple[int, str]]) -> list[tuple[int, str]]:
             if marker in line:
                 hits.append((lineno, marker))
                 break
+        else:
+            for label, pattern in SKIP_WORD_MARKERS:
+                if pattern.search(line):
+                    hits.append((lineno, label))
+                    break
     return hits
 
 

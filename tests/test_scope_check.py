@@ -195,6 +195,35 @@ class ScopeCheckTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("skip_adicionado", result.stdout)
 
+    def test_skip_markers_word_boundary_with_exit_calls(self):
+        new_test = self.repo / "tests" / "test_exit.py"
+        self.addCleanup(lambda: new_test.unlink(missing_ok=True))
+        new_test.write_text(
+            "import sys\nimport unittest\n\n\n"
+            "class ExitTests(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        sys.exit(0)\n"
+            "        exit(1)\n",
+            encoding="utf-8",
+        )
+        result = self.run_scope(
+            *self.base_args(files="src/calc.py,tests/test_exit.py")
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("skip_adicionado", result.stdout)
+
+        new_test.write_text(
+            "import unittest\n\n\n"
+            "class XitTests(unittest.TestCase):\n"
+            '    def test_ok(self):\n        xit("foo", lambda: None)\n',
+            encoding="utf-8",
+        )
+        result = self.run_scope(
+            *self.base_args(files="src/calc.py,tests/test_exit.py")
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("skip_adicionado", result.stdout)
+
     def test_custom_test_patterns_override_defaults(self):
         spec = self.repo / "spec"
         spec.mkdir()
