@@ -22,10 +22,14 @@ CMD_PREFIX = r"(?:^|[;&|]\s*)(?:env\s+)?(?:[A-Za-z_][\w.-]*=\S+\s+)*"
 DISPATCH_RE = re.compile(CMD_PREFIX + r"(?:\S*/)?herdr-dispatch\b", re.MULTILINE)
 QUEUE_RE = re.compile(
     CMD_PREFIX
-    + r"(?:python3?\s+)?"
-    + r"(?:\"[^\"]*queue\.py\"|'[^']*queue\.py'|\S*queue\.py"
-    + r"|\"\$\{?[A-Za-z_]\w*\}?\"|\$\{?[A-Za-z_]\w*\}?)"
-    + r"\s+(?:--\w+(?:=\S+|\s+\S+)?\s+)*"
+    + r"(?:(?:\S*/)?python3?(?:\s+-\S+)*\s+)?"
+    + r"(?:"
+    + r"\"[^\"]*(?:queue\.py|\$\{?[A-Za-z_]\w*\}?)[^\"]*\""
+    + r"|'[^']*(?:queue\.py|\$\{?[A-Za-z_]\w*\}?)[^']*'"
+    + r"|\S*queue\.py"
+    + r"|\$\{?[A-Za-z_]\w*\}?(?:/\S*)?"
+    + r")"
+    + r"\s+(?:[^\s;&|]+\s+)*?"
     + r"(init|start|prompt|validating|record|done|fail|status|compacted|approve|add|show)\b",
     re.MULTILINE,
 )
@@ -388,9 +392,13 @@ def print_by_phase(evs, cats, weights, accepted):
 
     print("\n== Breakdown por fase x categoria ==")
     print(f"{'fase':<14} {'categoria':<18} {'custo_ponderado':>16} {'percentual':>11}")
-    for (ph, cat), (cost, cnt) in sorted(
+    items = sorted(
         grid.items(), key=lambda item: (by_phase_order(item[0][0]), -item[1][0])
-    ):
+    )
+    phases_with_cost = {ph for (ph, _cat), (cost, _cnt) in items if cost != 0.0}
+    for (ph, cat), (cost, cnt) in items:
+        if cost == 0.0 and ph in phases_with_cost:
+            continue
         pct = (cost / total_weighted * 100.0) if total_weighted else 0.0
         print(f"{ph:<14} {cat:<18} {cost:>16,.1f} {pct:>10.1f}%")
     print(f"Total ponderado: {total_weighted:,.1f}")
@@ -437,6 +445,10 @@ def parse_args(argv=None):
         "--accepted", type=int, default=None,
         help="Número de itens aceitos para custo_por_aceito (opcional).",
     )
+    parser.add_argument(
+        "--since-last-compact", action="store_true",
+        help="Considera apenas eventos a partir do último CHECKPOINT.",
+    )
     args = parser.parse_args(argv)
     default_output = 5.0 if args.by_phase else 4.0
     args.weights = {
@@ -451,6 +463,13 @@ def main():
     args = parse_args()
     path = args.transcript or latest_transcript()
     evs, cats = load(path)
+    if args.since_last_compact:
+        last_checkpoint = None
+        for i, (ev, cat) in enumerate(zip(evs, cats)):
+            if ev.get("type") == "CHECKPOINT" or cat == "CHECKPOINT":
+                last_checkpoint = i
+        if last_checkpoint is not None:
+            evs, cats = evs[last_checkpoint:], cats[last_checkpoint:]
     phases = classify_phases(evs)
     texts = [event_text(ev) for ev in evs]
     toks = [len(t) // 4 for t in texts]

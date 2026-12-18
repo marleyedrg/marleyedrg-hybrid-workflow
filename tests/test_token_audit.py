@@ -629,5 +629,152 @@ class TokenAuditByPhaseTests(unittest.TestCase):
             self.assertIn(flag, result.stdout)
 
 
+class TokenAuditStressFixTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def write_transcript(self, name, events):
+        path = Path(self.tmp.name) / name
+        lines = [json.dumps(ev, ensure_ascii=False) for ev in events]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def run_audit(self, *args):
+        return subprocess.run(
+            [sys.executable, str(AUDIT_PY), *args],
+            capture_output=True,
+            text=True,
+        )
+
+    def test_queue_shell_variable_commands_counted(self):
+        events = [
+            {
+                "step_index": 0,
+                "type": "PLANNER_RESPONSE",
+                "content": "start s1",
+                "input_tokens": 100,
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {"CommandLine": 'python3 "$Q" start --id s1'},
+                    }
+                ],
+            },
+            {"step_index": 1, "type": "GENERIC", "content": "started"},
+            {
+                "step_index": 2,
+                "type": "PLANNER_RESPONSE",
+                "content": "validating s1",
+                "input_tokens": 100,
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {"CommandLine": 'python3 "$Q" validating --id s1'},
+                    }
+                ],
+            },
+            {"step_index": 3, "type": "GENERIC", "content": "validating"},
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "content": "done s1",
+                "input_tokens": 100,
+                "tool_calls": [
+                    {
+                        "name": "run_command",
+                        "args": {"CommandLine": 'python3 "$Q" done --id s1'},
+                    }
+                ],
+            },
+            {"step_index": 5, "type": "GENERIC", "content": "done"},
+        ]
+        path = self.write_transcript("shell_vars.jsonl", events)
+        result = self.run_audit(str(path), "--by-phase")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            indicator_value(result.stdout, "Tentativas por fatia"), "s1=1"
+        )
+        self.assertEqual(
+            indicator_value(result.stdout, "n_done"), "1 | accepted: -"
+        )
+
+    def test_by_phase_table_omits_zero_cost_rows(self):
+        path = self.write_transcript("large.jsonl", make_large_transcript())
+        result = self.run_audit(str(path), "--by-phase")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        in_table = False
+        table_lines = []
+        for line in result.stdout.splitlines():
+            if line.startswith("== Breakdown por fase x categoria =="):
+                in_table = True
+                continue
+            if in_table and line.startswith("Total ponderado:"):
+                break
+            if in_table and line.startswith(("fase", "fase")):
+                continue
+            if in_table:
+                table_lines.append(line)
+        self.assertTrue(table_lines)
+        for line in table_lines:
+            self.assertNotIn("0.0%", line)
+
+    def test_since_last_compact_filters_events_before_last_checkpoint(self):
+        events = [
+            {
+                "step_index": 0,
+                "type": "PLANNER_RESPONSE",
+                "content": "old event",
+                "input_tokens": 1000,
+                "tool_calls": [],
+            },
+            {"step_index": 1, "type": "GENERIC", "content": "old output"},
+            {
+                "step_index": 2,
+                "type": "CHECKPOINT",
+                "content": "compact",
+                "input_tokens": 100,
+            },
+            {
+                "step_index": 3,
+                "type": "PLANNER_RESPONSE",
+                "content": "new event",
+                "input_tokens": 10,
+                "tool_calls": [],
+            },
+            {"step_index": 4, "type": "GENERIC", "content": "new output"},
+        ]
+        path = self.write_transcript("compact.jsonl", events)
+        full = self.run_audit(
+            str(path), "--by-phase", "--w-cache", "0", "--w-output", "0"
+        )
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertIn("Total ponderado: 1,110.0", full.stdout)
+        self.assertIn("Eventos: 5", full.stdout)
+        filtered = self.run_audit(
+            str(path),
+            "--by-phase",
+            "--since-last-compact",
+            "--w-cache", "0",
+            "--w-output", "0",
+        )
+        self.assertEqual(filtered.returncode, 0, filtered.stderr)
+        self.assertIn("Total ponderado: 110.0", filtered.stdout)
+        self.assertIn("Eventos: 3", filtered.stdout)
+
+        no_checkpoint = self.write_transcript(
+            "no_compact.jsonl", make_small_transcript()
+        )
+        no_cp = self.run_audit(
+            str(no_checkpoint),
+            "--by-phase",
+            "--since-last-compact",
+            "--w-cache", "0",
+            "--w-output", "0",
+        )
+        self.assertEqual(no_cp.returncode, 0, no_cp.stderr)
+        self.assertIn("Eventos: 7", no_cp.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
