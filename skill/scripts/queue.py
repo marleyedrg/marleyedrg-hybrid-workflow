@@ -966,6 +966,19 @@ def cmd_prompt(args: argparse.Namespace) -> None:
     item = find_item(data, args.id)
 
     lines = [
+        "Regras de escopo:",
+        "- Você pode ler outros arquivos; só pode editar os arquivos em "
+        "Arquivos permitidos.",
+        "- Não altere testes fora de Arquivos permitidos.",
+        "- Escreva testes para cada item de Casos: (quando houver).",
+        "- Em arquivos de teste existentes, só adicionar linhas "
+        "(nunca remover/alterar asserções).",
+        "- Não adicionar skip/xfail em testes.",
+        "- Rode os critérios de aceite (Accept) antes de finalizar.",
+        "Finalize com RELATÓRIO em <= 10 linhas (STATUS, FILES, DEVIATIONS, TESTS, "
+        "TESTS_ADDED, NOTES).",
+    ]
+    lines += [
         f"ID: {item['id']}",
         f"Objetivo: {item['title']}",
         f"Risco: {item['risk']}",
@@ -992,31 +1005,12 @@ def cmd_prompt(args: argparse.Namespace) -> None:
     lines.append("Critério de aceite (Accept):")
     for cmd in item.get("acceptance", []):
         lines.append(f"- {cmd}")
-    lines.append("Regras de escopo:")
-    lines.append(
-        "- Você pode ler outros arquivos; só pode editar os arquivos em "
-        + ", ".join(item.get("files", []))
-        + " (Arquivos permitidos)."
-    )
-    lines.append("- Não altere testes fora de Arquivos permitidos.")
-    lines.append("- Escreva testes para cada item de Casos: (quando houver).")
-    lines.append(
-        "- Em arquivos de teste existentes, só adicionar linhas "
-        "(nunca remover/alterar asserções)."
-    )
-    lines.append("- Não adicionar skip/xfail em testes.")
-    lines.append("- Rode os critérios de aceite (Accept) antes de finalizar.")
     if args.report:
         lines.append(
             f"Ao final, grave o relatório em {args.report} com o JSON estruturado exato: "
             '{"status":"success|failed","files_changed":[],"changes":[],'
             '"tests":{"passed":0,"failed":0},"pending":[]}'
         )
-    lines.append(
-        "Finalize com RELATÓRIO em <= 10 linhas (STATUS, FILES, DEVIATIONS, TESTS, "
-        "TESTS_ADDED, NOTES)"
-        + (", além do arquivo de relatório." if args.report else ".")
-    )
     print("\n".join(lines))
 
 

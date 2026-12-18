@@ -405,6 +405,17 @@ class QueueV15Tests(unittest.TestCase):
         for field in ("STATUS", "FILES", "DEVIATIONS", "TESTS", "TESTS_ADDED", "NOTES"):
             self.assertIn(field, out)
 
+    def test_show_prompt_has_identical_static_rules_prefix_before_id(self):
+        self.init_single()
+        self.add_item("t1")
+        self.add_item("t2")
+        out1 = self.run_queue("show", "--id", "t1", "--prompt")
+        out2 = self.run_queue("show", "--id", "t2", "--prompt")
+        self.assertEqual(out1.returncode, 0, out1.stderr)
+        self.assertEqual(out2.returncode, 0, out2.stderr)
+        self.assertEqual(out1.stdout.split("ID:", 1)[0], out2.stdout.split("ID:", 1)[0])
+        self.assertIn("Regras de escopo:", out1.stdout.split("ID:", 1)[0])
+
 
 if __name__ == "__main__":
     unittest.main()
