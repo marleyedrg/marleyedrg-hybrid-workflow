@@ -271,6 +271,22 @@ check_link() {
   echo "OK: $target -> $resolved"
 }
 
+check_no_legacy_link() {
+  local target="$HOME/.agents/skills/hybrid-queue"
+  if [ -L "$target" ]; then
+    local resolved
+    resolved=$(readlink -f "$target" || true)
+    case "$resolved" in
+      "$REPO_DIR"/*)
+        echo "FAIL: legacy symlink still present: $target"
+        CHECK_FAILED=1
+        return 0
+        ;;
+    esac
+  fi
+  echo "OK: legacy symlink absent ($target)"
+}
+
 check_hooks() {
   local hooks="$HOME/.gemini/config/hooks.json"
   local guard="$HOME/.agents/skills/hybrid-workflow/scripts/hook_guard.py"
@@ -341,7 +357,7 @@ run_check() {
   CHECK_FAILED=0
   check_link "$HOME/.local/bin/herdr-dispatch" "$REPO_DIR/bin/herdr-dispatch"
   check_link "$AGENTS_SKILL" "$REPO_DIR/skill"
-  check_link "$HOME/.agents/skills/hybrid-queue" "$AGENTS_SKILL"
+  check_no_legacy_link
   case "$PLANNER" in
     gemini)
       check_link "$GEMINI_SKILL" "$AGENTS_SKILL"
@@ -383,7 +399,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
 fi
 
 link_path "$AGENTS_SKILL" "$REPO_DIR/skill"
-link_path "$HOME/.agents/skills/hybrid-queue" "$AGENTS_SKILL"
+remove_link "$HOME/.agents/skills/hybrid-queue"
 link_path "$HOME/.local/bin/herdr-dispatch" "$REPO_DIR/bin/herdr-dispatch"
 
 case "$PLANNER" in

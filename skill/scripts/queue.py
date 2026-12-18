@@ -8,12 +8,21 @@ from datetime import datetime, timezone
 import json
 import os
 import posixpath
+import re
 import sys
 import tempfile
 from typing import Any
 
 VALID_RISKS = ("low", "medium", "high")
 VALID_MODES = ("serial", "worktree")
+DEFAULT_MAX_FILES_PER_SLICE = 3
+PLAN_PLACEHOLDER_TOKENS = ("-", "—", "–")
+PLAN_SLICE_HEADING_RE = re.compile(
+    r"^###\s+slice\s+(?P<slice_id>[A-Za-z0-9_.-]+)(?:\s*[—–\-:]\s*(?P<title>.+?))?\s*$",
+    re.IGNORECASE,
+)
+PLAN_ANY_HEADING_RE = re.compile(r"^#{1,3}\s+")
+PLAN_FIELD_RE = re.compile(r"\*\*(?P<label>[A-Za-z][A-Za-z ]*):\*\*")
 VALID_STATUSES = (
     "na_fila",
     "aguardando_aprovacao",
@@ -211,20 +220,202 @@ def apply_auto_dependencies(
     return added_reasons
 
 
+def strip_plan_token(raw: str, *, keep_inner_backticks: bool = False) -> str:
+    val = raw.strip()
+    while val.startswith("|"):
+        val = val[1:].strip()
+    while val.endswith("|"):
+        val = val[:-1].strip()
+    if keep_inner_backticks:
+        if len(val) >= 2 and val.startswith("`") and val.endswith("`"):
+            val = val[1:-1].strip()
+        return val
+    val = val.replace("`", "").strip()
+    while val.startswith("|"):
+        val = val[1:].strip()
+    while val.endswith("|"):
+        val = val[:-1].strip()
+    return val
+
+
+def parse_plan_csv(raw: str, *, normalize_paths: bool = False) -> list[str]:
+    cleaned = raw.replace("`", "")
+    items = parse_csv_list(cleaned, normalize_paths=normalize_paths)
+    return [item for item in items if item not in PLAN_PLACEHOLDER_TOKENS]
+
+
+def parse_plan_slices(text: str) -> list[dict[str, Any]]:
+    slices: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    in_fence = False
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip()
+        stripped = line.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if stripped.startswith("#"):
+            heading = PLAN_SLICE_HEADING_RE.match(line)
+            if heading:
+                slice_id = heading.group("slice_id").strip()
+                title = (heading.group("title") or slice_id).strip()
+                current = {"id": slice_id, "title": title, "lines": []}
+                slices.append(current)
+                continue
+            if PLAN_ANY_HEADING_RE.match(line):
+                current = None
+                continue
+        if current is not None:
+            current["lines"].append(line)
+    return slices
+
+
+def parse_slice_fields(lines: list[str]) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "risk": "",
+        "files": "",
+        "deps": "",
+        "contracts": "",
+        "acceptance": [],
+    }
+    for line in lines:
+        stripped = line.strip()
+        if not (stripped.startswith("- ") or stripped.startswith("* ")):
+            continue
+        body = stripped[2:].strip()
+        matches = list(PLAN_FIELD_RE.finditer(body))
+        for index, match in enumerate(matches):
+            label = match.group("label").strip().lower()
+            start = match.end()
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
+            raw_value = body[start:end]
+            if label in ("accept", "acceptance"):
+                value = strip_plan_token(raw_value, keep_inner_backticks=True)
+                if value and value not in PLAN_PLACEHOLDER_TOKENS:
+                    fields["acceptance"].append(value)
+            elif label in fields and label != "acceptance":
+                fields[label] = strip_plan_token(raw_value)
+    return fields
+
+
+def build_items_from_plan(
+    text: str,
+    *,
+    max_files_per_slice: int,
+    allow_wide_slice: bool,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    raw_slices = parse_plan_slices(text)
+    if not raw_slices:
+        fail_cli("Nenhuma fatia '### Slice <id>' encontrada no plano.")
+
+    seen_ids: set[str] = set()
+    for raw_slice in raw_slices:
+        slice_id = raw_slice["id"]
+        if slice_id in seen_ids:
+            fail_cli(f"Fatia duplicada no plano: '{slice_id}'.")
+        seen_ids.add(slice_id)
+
+    items: list[dict[str, Any]] = []
+    for raw_slice in raw_slices:
+        slice_id = raw_slice["id"]
+        fields = parse_slice_fields(raw_slice["lines"])
+
+        risk = fields["risk"].strip().lower() or "low"
+        if risk not in VALID_RISKS:
+            fail_cli(
+                f"Fatia '{slice_id}': risk inválido '{fields['risk']}' "
+                f"(use: {', '.join(VALID_RISKS)})."
+            )
+
+        files = parse_plan_csv(fields["files"], normalize_paths=True)
+        if not files:
+            fail_cli(f"Fatia '{slice_id}': campo **Files:** ausente ou vazio.")
+        if len(files) > max_files_per_slice and not allow_wide_slice:
+            fail_cli(
+                f"Fatia '{slice_id}' excede o teto de {max_files_per_slice} arquivos "
+                f"({len(files)}): {', '.join(files)}. Use --allow-wide-slice para exceção explícita."
+            )
+
+        acceptance = fields["acceptance"]
+        if not acceptance:
+            fail_cli(f"Fatia '{slice_id}': campo **Accept:** ausente ou vazio.")
+
+        deps = parse_plan_csv(fields["deps"])
+        for dep in deps:
+            if dep == slice_id:
+                fail_cli(f"Fatia '{slice_id}' não pode depender de si mesma.")
+            if dep not in seen_ids:
+                fail_cli(f"Fatia '{slice_id}': dependência '{dep}' não existe no plano.")
+
+        initial_status = "aguardando_aprovacao" if risk == "high" else "na_fila"
+        items.append(
+            {
+                "id": slice_id,
+                "title": raw_slice["title"],
+                "files": files,
+                "contracts": parse_plan_csv(fields["contracts"]),
+                "deps": deps,
+                "acceptance": acceptance,
+                "risk": risk,
+                "status": initial_status,
+                "mode": None,
+                "attempts": 0,
+                "worktree": None,
+                "notes": "",
+                "updated_at": now_iso(),
+            }
+        )
+
+    overlap_warnings: list[str] = []
+    processed: list[dict[str, Any]] = []
+    for item in items:
+        overlap_warnings.extend(apply_auto_dependencies(item, processed))
+        processed.append(item)
+    return items, overlap_warnings
+
+
 def cmd_init(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
     if args.max_worktrees < 1:
         fail_cli("--max-worktrees deve ser >= 1.")
+    if args.max_files_per_slice < 1:
+        fail_cli("--max-files-per-slice deve ser >= 1.")
     if os.path.exists(state_path) and not args.force:
         fail_cli(f"Fila já existe em {state_path}. Use --force para recriar.")
+
+    items: list[dict[str, Any]] = []
+    overlap_warnings: list[str] = []
+    if args.from_plan:
+        plan_path = os.path.abspath(os.path.expanduser(args.from_plan))
+        try:
+            with open(plan_path, "r", encoding="utf-8") as fh:
+                plan_text = fh.read()
+        except OSError as exc:
+            fail_cli(f"Erro ao ler plano '{plan_path}': {exc}")
+        items, overlap_warnings = build_items_from_plan(
+            plan_text,
+            max_files_per_slice=args.max_files_per_slice,
+            allow_wide_slice=args.allow_wide_slice,
+        )
+
     state = {
         "version": 1,
         "max_parallel_worktrees": args.max_worktrees,
         "created_at": now_iso(),
-        "items": [],
+        "items": items,
     }
     save_state(state_path, state)
     print(f"Fila inicializada em {state_path} (max_parallel_worktrees={args.max_worktrees}).")
+    if args.from_plan:
+        summary = ", ".join(f"{item['id']}({item['status']})" for item in items)
+        print(f"Itens carregados do plano ({len(items)}): {summary}")
+        if overlap_warnings:
+            print(
+                "AVISO [auto-dependência]: sobreposição detectada; dependências adicionadas -> "
+                + ", ".join(overlap_warnings)
+            )
 
 
 def cmd_add(args: argparse.Namespace) -> None:
@@ -650,6 +841,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init", parents=[common], help="Inicializa a fila.")
     p_init.add_argument("--max-worktrees", type=int, default=DEFAULT_MAX_WORKTREES)
+    p_init.add_argument("--from-plan", default=None, help="Cria a fila a partir de um plano Markdown.")
+    p_init.add_argument(
+        "--max-files-per-slice",
+        type=int,
+        default=DEFAULT_MAX_FILES_PER_SLICE,
+        help="Teto de arquivos por fatia ao usar --from-plan.",
+    )
+    p_init.add_argument(
+        "--allow-wide-slice",
+        action="store_true",
+        help="Permite fatias com mais arquivos que --max-files-per-slice.",
+    )
     p_init.add_argument("--force", action="store_true")
     p_init.set_defaults(func=cmd_init)
 
