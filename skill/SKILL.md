@@ -10,13 +10,13 @@ description: >-
 
 Fonte única de verdade para Planejador + Executor (qualquer IA).
 
-## 1. Despacho (`herdr-dispatch --wait`)
+## 1. Despacho (`herdr-dispatch --wait --close`)
 
-Sintaxe: `herdr-dispatch --wait [--worker <perfil>] [--timeout <sec>] [--close] <target_dir> "<prompt>"`
+Sintaxe: `herdr-dispatch --wait --close [--worker <perfil>] [--timeout <sec>] <target_dir> "<prompt>"`
 
 - `--worker`: `deepseek` (padrão), `claude`, `codex`, `aider` ou custom (`HYBRID_WORKER_CMD`); padrão do usuário em `~/.config/hybrid-workflow/env`.
 - `--timeout <sec>`: teto de espera (padrão 300s); só em fatias pesadas.
-- `--close`: fecha o pane ao concluir (tarefas triviais).
+- `--close`: obrigatório por padrão para fechar o pane ao concluir (omitir apenas se precisar inspecionar o pane aberto).
 - Prompt ultra-enxuto: caminho do plano + seção/fatia + 1 restrição não-óbvia; nunca repetir o que já está no plano.
 - Antes de concluir: revisar `git diff` e rodar os critérios de aceite localmente; falha = máx. 2 tentativas, depois replanejar.
 
