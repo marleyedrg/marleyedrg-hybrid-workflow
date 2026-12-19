@@ -8,62 +8,54 @@
 
 # Hybrid Workflow
 
-Two-AI workflow: a **Planner** (read-only) and an **Executor**
-(any code CLI) coordinated by `herdr-dispatch` and a batch queue.
+When one AI both designs the house *and* lays the bricks, its head fills up with sawdust. After a few file dumps, diffs, and retries, it forgets the blueprint, edits the wrong wall, and burns your best model's quota on boilerplate.
 
-## Requirements
+**Hybrid Workflow** splits the job in two, like an architect and a builder sharing a desk:
 
-- `bash`, `python3`
-- Google Antigravity CLI (agy, default Planner): https://antigravity.google
-- [`herdr`](https://herdr.dev) ([GitHub](https://github.com/herdrdev/herdr)) on `PATH` (pane splitting)
-- At least one executor on `PATH`:
-  [`command-code`](https://commandcode.ai) ([GitHub](https://github.com/CommandCodeAI/command-code)) (deepseek),
-  [`claude`](https://github.com/anthropics/claude-code),
-  [`codex`](https://github.com/openai/codex), or
-  [`aider`](https://aider.chat) ([GitHub](https://github.com/Aider-AI/aider))
-- Optional: [trail](https://trailhq.com) ([GitHub](https://github.com/trailhq/Trail-Code)) / `.trail/` for ADR-style project memory
+- **Planner (read-only):** reads the repo, maps the problem, writes a tight plan, and inspects the result. It never writes code, never runs mutating commands, and never grades its own homework.
+- **Executor (any code CLI):** lives in its own terminal pane, gets handed one focused slice at a time, writes the code and tests, commits when green, and closes its pane on the way out.
 
-## Installation
+Because the Planner didn't write the code, it checks the diff without ego. And because the Executor only sees the slice it owns, it stays fast and focused.
 
-```bash
-./install.sh --dry-run                 # preview without changing anything
-./install.sh                           # planner gemini (default)
-./install.sh --planner claude          # or codex, or none
-./install.sh --worker claude           # sets the default executor
-```
+---
 
-The installer:
+## How each piece fits together
 
-- creates symlinks for the skill (`~/.agents/skills/hybrid-workflow`), for
-  `~/.local/bin/herdr-dispatch`, and for the legacy `hybrid-queue` shortcut;
-- moves any real file or directory to `<target>.bak.<timestamp>`
-  before creating the symlink (never overwrites without a backup);
-- with `--planner gemini`, links the global rule at `~/.gemini/config/GEMINI.md`
-  and updates only the `hybrid-queue-guard` key in `~/.gemini/config/hooks.json`,
-  writing the already-expanded absolute path and preserving the other keys;
-- with `--worker`, writes `HYBRID_WORKER=<profile>` to
-  `~/.config/hybrid-workflow/env`.
+Think of the repo as a small workshop. Every tool has one obvious job:
 
-Everything is idempotent: running again does not duplicate links or backups.
+| Piece | Workshop analogy | What it actually does |
+| --- | --- | --- |
+| `bin/herdr-dispatch` | **Pneumatic tube** | Opens a fresh terminal pane via `herdr`, hands the Executor a lean prompt (plan path + slice + one non-obvious constraint), waits for it to finish, and closes the pane (`--close`). |
+| `rules/global-rule.md` | **House rules on the wall** | Keeps the Planner read-only and sets the ground rules for `GEMINI.md`, `CLAUDE.md`, or `AGENTS.md`. |
+| `skill/SKILL.core.md` | **Pocket cheat sheet** | The compact rules the Planner loads by default so it doesn't waste context before the work even starts. |
+| `skill/SKILL.md` | **Full shop manual** | The complete runbook for bigger jobs (4+ files or 2+ modules), loaded only when needed. |
+| `skill/scripts/queue.py` | **Clipboard & checklist** | Tracks multi-slice jobs (`t1..tN`): clean baseline SHA, attempts (max 2 before replan), recorded contracts, and done/failed state in `<scratch>/hybrid-queue.json`. |
+| `skill/scripts/scope_check.py` | **Building inspector** | Verifies the Executor only touched files on the work order, didn't skip or delete existing tests, and actually saw the new test fail first (`--red` on `medium`/`high` risk). |
+| `skill/scripts/hook_guard.py` | **Safety latch** | Keeps the queue lifecycle honest by injecting current state into the Planner's context so slices don't drift or jump ahead. |
+| `skill/scripts/token_audit.py` | **Utility meter** | Reads session transcripts (read-only) to show where your tokens went, phase by phase. |
+| `.trail/` *(optional)* | **Ship's logbook** | ADR-style project memory of past decisions and dead ends. Read before planning, updated only at closure. |
 
-## Changing Planner or Executor
+> **About the `hybrid-queue` name:** You might still spot `hybrid-queue` inside internal names like `hybrid-queue.json` (runtime state file) and `hybrid-queue-guard` (hook key in `hooks.json`). Those are **active**, not dead code. What *is* retired is the old `~/.agents/skills/hybrid-queue` symlink — `install.sh` actively removes it and verifies it's gone.
 
-Planner: run the installer with another `--planner` (or `none` to remove it).
+---
 
-Executor: run `./install.sh --worker <profile>` or edit
-`~/.config/hybrid-workflow/env`:
+## Two ways to run a task
 
-```bash
-HYBRID_WORKER=codex
-```
+Not every job needs a full blueprint. You don't call a structural engineer to hang a picture frame.
 
-Available profiles: `deepseek` (default), `claude`, `codex`, `aider`, and custom
-via `HYBRID_WORKER_CMD`. The `--worker` CLI flag always overrides the env.
+1. **`ef` (Executor-first) — the quick path**
+   Used automatically for small, obvious `low`-risk changes (1–3 files, single module: copy/i18n/CSS tweaks, renames, config values, or files you named directly). Skips the planning ceremony and sends the task straight to the Executor. One guided retry if it slips; after that, it comes back to you.
 
-### Risk routing
+2. **`normal` (Planner-first) — the full bench**
+   Used for `medium`/`high` risk, bug fixes or logic changes, ambiguous requests, or anything spanning 4+ files / 2+ modules (or anytime you type `normal`, `no-ef`, or `/plan`). The Planner breaks the work into small slices, queues them with `queue.py`, inspects each one with `scope_check.py`, and asks you to `/compact` between chunks so the drafting table stays clear.
 
-`--risk <low|medium|high>` picks the executor by risk when `--worker` is not
-passed. Configure the profiles in `~/.config/hybrid-workflow/env`:
+---
+
+## Risk routing
+
+You wouldn't pay a master carpenter to tighten a loose screw, and you wouldn't hand an apprentice a load-bearing beam.
+
+`--risk <low|medium|high>` lets you route each slice to the right Executor automatically when `--worker` isn't passed. Configure your tiers in `~/.config/hybrid-workflow/env`:
 
 ```bash
 HYBRID_WORKER_LOW=deepseek
@@ -71,42 +63,73 @@ HYBRID_WORKER_MEDIUM=claude
 HYBRID_WORKER_HIGH=codex
 ```
 
-Precedence: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`.
+Precedence: `--worker` flag → `HYBRID_WORKER_<RISK>` → `HYBRID_WORKER` → `deepseek`.
+
+---
+
+## Requirements
+
+- `bash`, `python3`
+- Google Antigravity CLI (`agy`, default Planner): https://antigravity.google
+- [`herdr`](https://herdr.dev) ([GitHub](https://github.com/herdrdev/herdr)) on `PATH` (pane splitting)
+- At least one Executor on `PATH`:
+  [`command-code`](https://commandcode.ai) ([GitHub](https://github.com/CommandCodeAI/command-code)) (`deepseek`),
+  [`claude`](https://github.com/anthropics/claude-code),
+  [`codex`](https://github.com/openai/codex), or
+  [`aider`](https://aider.chat) ([GitHub](https://github.com/Aider-AI/aider))
+- Optional: [trail](https://trailhq.com) ([GitHub](https://github.com/trailhq/Trail-Code)) for `.trail/` project memory
+
+## Installation
+
+```bash
+./install.sh --dry-run                 # preview without touching anything
+./install.sh                           # planner gemini (default)
+./install.sh --planner claude          # or codex, or none
+./install.sh --worker claude           # set the default executor
+```
+
+What `install.sh` actually does:
+
+- symlinks the skill (`~/.agents/skills/hybrid-workflow`) and `~/.local/bin/herdr-dispatch`;
+- removes the retired `~/.agents/skills/hybrid-queue` symlink if it's still hanging around;
+- backs up any real file or directory to `<target>.bak.<timestamp>` before replacing it;
+- with `--planner gemini`, links the global rule at `~/.gemini/config/GEMINI.md` and updates only the `hybrid-queue-guard` key in `~/.gemini/config/hooks.json` (preserving every other key);
+- with `--worker`, writes `HYBRID_WORKER=<profile>` to `~/.config/hybrid-workflow/env`.
+
+Running it again is safe and idempotent: no duplicate links, no duplicate backups.
+
+## Switching Planner or Executor
+
+Run `./install.sh --planner <gemini|claude|codex|none>` to swap the Planner, or `./install.sh --worker <profile>` (or edit `~/.config/hybrid-workflow/env`) to change the default Executor.
+
+Available profiles: `deepseek` (default), `claude`, `codex`, `aider`, or anything custom via `HYBRID_WORKER_CMD`. Passing `--worker` on the command line always wins over the env file.
 
 ## Usage
 
 ```bash
+# Quick low-risk slice (closes the pane automatically when done)
 herdr-dispatch --wait --close <target_dir> "<prompt>"
+
+# Heavy slice pinned to a stronger worker with a longer timeout
 herdr-dispatch --wait --risk high --worker codex --timeout 900 --close <target_dir> "<prompt>"
 ```
 
-`--close` is the default usage of `--wait`: it closes the pane on completion
-(omit it only to inspect the open pane). The `hybrid-workflow` skill contains the
-complete runbook: dispatch, batch queue (`queue.py`), `/compact` checkpoint, and
-token audit (`skill/scripts/token_audit.py`). Consult it for tasks with 4+
-files or 2+ independent modules.
+Leave off `--close` only when you want to keep the Executor's pane open to poke around.
 
-## Project Memory (.trail/)
-
-The Planner checks `<repo_root>/.trail/` before planning and updates it only at
-closure. This is optional per repository; the workflow scripts do not require it.
-See [trail](https://trailhq.com) ([GitHub](https://github.com/trailhq/Trail-Code))
-for the tool that manages `.trail/`.
-
-## Structure
+## Project layout
 
 ```text
-assets/                   logo assets (logo.gif, logo.svg)
-bin/herdr-dispatch        multi-AI dispatch via herdr pane
-rules/global-rule.md      Planner global rule (GEMINI.md/CLAUDE.md/AGENTS.md)
-skill/SKILL.md            single workflow runbook
-skill/SKILL.core.md       compact core workflow rules
-skill/scripts/queue.py    batch queue and state locks
+assets/                      logo assets (logo.gif, logo.svg)
+bin/herdr-dispatch           multi-AI dispatch via herdr pane
+rules/global-rule.md         Planner global rule (GEMINI.md/CLAUDE.md/AGENTS.md)
+skill/SKILL.core.md          compact rules loaded by default
+skill/SKILL.md               full workflow runbook (on demand)
+skill/scripts/queue.py       batch queue and slice state locks
 skill/scripts/hook_guard.py  queue lifecycle hook
-skill/scripts/scope_check.py scope, test, and red check for slices
+skill/scripts/scope_check.py scope, test-integrity, and --red checks
 skill/scripts/token_audit.py read-only transcript token audit
-install.sh                portable, idempotent installer
-tests/                    unit test suite
+install.sh                   portable, idempotent installer
+tests/                       unit test suite
 ```
 
 ## Uninstall
@@ -115,5 +138,4 @@ tests/                    unit test suite
 ./install.sh --uninstall
 ```
 
-Removes only symlinks pointing to this repository. `.bak.*` backups and
-`hooks.json` keys are preserved.
+Removes only symlinks pointing to this repository. `.bak.*` backups and `hooks.json` keys are left untouched.
