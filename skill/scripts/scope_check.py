@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verificação determinística de escopo, testes e vermelho para fatias."""
+"""Deterministic scope, test, and red check for slices."""
 
 from __future__ import annotations
 
@@ -77,27 +77,27 @@ def run_git(repo: str, *args: str, check: bool = False) -> subprocess.CompletedP
     )
     if check and proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
-        raise ScopeCheckError(f"git {' '.join(args)} falhou em '{repo}': {detail}")
+        raise ScopeCheckError(f"git {' '.join(args)} failed in '{repo}': {detail}")
     return proc
 
 
 def resolve_repo(repo_arg: str) -> str:
     repo = os.path.abspath(os.path.expanduser(repo_arg))
     if not os.path.isdir(repo):
-        raise ScopeCheckError(f"repositório não encontrado: '{repo}'")
+        raise ScopeCheckError(f"repository not found: '{repo}'")
     proc = run_git(repo, "rev-parse", "--is-inside-work-tree")
     if proc.returncode != 0 or proc.stdout.strip() != "true":
-        raise ScopeCheckError(f"diretório não é um repositório git: '{repo}'")
+        raise ScopeCheckError(f"directory is not a git repository: '{repo}'")
     return repo
 
 
 def resolve_baseline(repo: str, baseline: str) -> str:
     raw = (baseline or "").strip()
     if not raw:
-        raise ScopeCheckError("--baseline não pode ser vazio.")
+        raise ScopeCheckError("--baseline cannot be empty.")
     proc = run_git(repo, "rev-parse", "--verify", f"{raw}^{{commit}}")
     if proc.returncode != 0:
-        raise ScopeCheckError(f"baseline inválido: '{raw}'.")
+        raise ScopeCheckError(f"invalid baseline: '{raw}'.")
     return proc.stdout.strip()
 
 
@@ -105,12 +105,12 @@ def changed_files(repo: str, baseline: str) -> list[str]:
     diff_proc = run_git(repo, "diff", "--name-only", "--no-renames", baseline)
     if diff_proc.returncode != 0:
         detail = (diff_proc.stderr or diff_proc.stdout).strip()
-        raise ScopeCheckError(f"falha ao comparar com baseline: {detail}")
+        raise ScopeCheckError(f"failed to compare with baseline: {detail}")
     paths = [normalize_rel_path(line) for line in diff_proc.stdout.splitlines()]
     untracked_proc = run_git(repo, "ls-files", "--others", "--exclude-standard")
     if untracked_proc.returncode != 0:
         detail = (untracked_proc.stderr or untracked_proc.stdout).strip()
-        raise ScopeCheckError(f"falha ao listar arquivos untracked: {detail}")
+        raise ScopeCheckError(f"failed to list untracked files: {detail}")
     paths.extend(
         normalize_rel_path(line) for line in untracked_proc.stdout.splitlines()
     )
@@ -233,7 +233,7 @@ def red_check(
         add_proc = run_git(repo, "worktree", "add", "--detach", worktree, baseline)
         if add_proc.returncode != 0:
             detail = (add_proc.stderr or add_proc.stdout).strip()
-            raise ScopeCheckError(f"falha ao criar worktree temporário: {detail}")
+            raise ScopeCheckError(f"failed to create temporary worktree: {detail}")
         created = True
 
         for path in changed:
@@ -273,7 +273,7 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
     baseline = resolve_baseline(repo, args.baseline)
     files = parse_csv(args.files, normalize_paths=True)
     if not files:
-        raise ScopeCheckError("--files deve conter ao menos um arquivo.")
+        raise ScopeCheckError("--files must contain at least one file.")
     ignore_patterns = parse_csv(args.ignore, normalize_paths=False)
     if args.tests:
         test_patterns = tuple(parse_csv(args.tests, normalize_paths=False))
@@ -283,18 +283,18 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
     changed = changed_files(repo, baseline)
     failures: list[dict[str, str]] = []
 
-    # 1. fora_do_escopo
+    # 1. out_of_scope
     for path in changed:
         if is_allowed_by_files(path, files) or is_ignored(path, ignore_patterns):
             continue
         failures.append(
             {
-                "check": "fora_do_escopo",
-                "reason": f"arquivo alterado fora de --files/--ignore: {path}",
+                "check": "out_of_scope",
+                "reason": f"changed file outside --files/--ignore: {path}",
             }
         )
 
-    # 2. teste_enfraquecido and 3. skip_adicionado
+    # 2. weakened_test and 3. skip_added
     for path in changed:
         if not is_test_file(path, test_patterns):
             continue
@@ -312,18 +312,18 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
         if base_text is not None and weakened:
             failures.append(
                 {
-                    "check": "teste_enfraquecido",
+                    "check": "weakened_test",
                     "reason": (
-                        f"teste preexistente com linhas removidas/alteradas: {path} "
-                        "(só adição é permitida)"
+                        f"pre-existing test with removed/changed lines: {path} "
+                        "(only additions are allowed)"
                     ),
                 }
             )
         for lineno, marker in find_skip_markers(added):
             failures.append(
                 {
-                    "check": "skip_adicionado",
-                    "reason": f"marcador de skip/xfail/only adicionado em {path}:{lineno} ({marker})",
+                    "check": "skip_added",
+                    "reason": f"skip/xfail/only marker added in {path}:{lineno} ({marker})",
                 }
             )
 
@@ -333,8 +333,8 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
         if not red_ok:
             failures.append(
                 {
-                    "check": "vermelho",
-                    "reason": "testes novos passam sem a implementação (não testam nada)",
+                    "check": "red_check",
+                    "reason": "new tests pass without implementation (they do not test anything)",
                 }
             )
 
@@ -349,15 +349,15 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Verifica escopo, integridade de testes e vermelho (baseline)."
+        description="Checks scope, test integrity, and red (baseline)."
     )
-    parser.add_argument("--repo", required=True, help="Caminho do repositório git.")
-    parser.add_argument("--baseline", required=True, help="SHA/ref de baseline.")
-    parser.add_argument("--files", required=True, help="Arquivos permitidos (csv).")
-    parser.add_argument("--ignore", default=None, help="Globs ignorados (csv).")
-    parser.add_argument("--tests", default=None, help="Globs de testes (csv).")
-    parser.add_argument("--red", default=None, help="Comando de teste para checar vermelho.")
-    parser.add_argument("--json", action="store_true", help="Saída em JSON.")
+    parser.add_argument("--repo", required=True, help="Path to the git repository.")
+    parser.add_argument("--baseline", required=True, help="Baseline SHA/ref.")
+    parser.add_argument("--files", required=True, help="Allowed files (csv).")
+    parser.add_argument("--ignore", default=None, help="Ignored globs (csv).")
+    parser.add_argument("--tests", default=None, help="Test globs (csv).")
+    parser.add_argument("--red", default=None, help="Test command to check red.")
+    parser.add_argument("--json", action="store_true", help="JSON output.")
     return parser
 
 
@@ -367,19 +367,19 @@ def main() -> int:
     try:
         result = run_checks(args)
     except ScopeCheckError as exc:
-        print(f"ERRO: {exc}", file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 
     if args.json:
         print(json.dumps(result, indent=2, ensure_ascii=False))
     else:
         if result["ok"]:
-            print("OK: escopo válido")
+            print("OK: scope valid")
         else:
             for failure in result["failures"]:
                 print(f"{failure['check']}: {failure['reason']}")
         if args.red and result["red_output_tail"]:
-            print("--- últimas linhas da saída do --red ---")
+            print("--- last lines of --red output ---")
             print(result["red_output_tail"])
 
     return 0 if result["ok"] else 2

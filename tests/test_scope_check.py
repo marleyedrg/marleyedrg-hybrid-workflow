@@ -81,7 +81,7 @@ class ScopeCheckTests(unittest.TestCase):
         rogue.write_text("x = 1\n", encoding="utf-8")
         result = self.run_scope(*self.base_args())
         self.assertEqual(result.returncode, 2)
-        self.assertIn("fora_do_escopo", result.stdout)
+        self.assertIn("out_of_scope", result.stdout)
         self.assertIn("rogue.py", result.stdout)
         rogue.unlink()
 
@@ -104,7 +104,7 @@ class ScopeCheckTests(unittest.TestCase):
         data = json.loads(result.stdout)
         self.assertFalse(data["ok"])
         self.assertTrue(
-            any(f["check"] == "fora_do_escopo" for f in data["failures"])
+            any(f["check"] == "out_of_scope" for f in data["failures"])
         )
         rogue.unlink()
         result = self.run_scope(*self.base_args(extra=["--json"]))
@@ -142,7 +142,7 @@ class ScopeCheckTests(unittest.TestCase):
             *self.base_args(files="src/calc.py,tests/test_existing.py")
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("teste_enfraquecido", result.stdout)
+        self.assertIn("weakened_test", result.stdout)
 
         existing.write_text(
             "import unittest\n\n\nclass ExistingTests(unittest.TestCase):\n"
@@ -169,7 +169,7 @@ class ScopeCheckTests(unittest.TestCase):
             *self.base_args(files="src/calc.py,tests/test_existing.py")
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("teste_enfraquecido", result.stdout)
+        self.assertIn("weakened_test", result.stdout)
 
     def test_import_only_removal_in_existing_test_is_not_weakened(self):
         existing = self.repo / "tests" / "test_imports.py"
@@ -201,7 +201,7 @@ class ScopeCheckTests(unittest.TestCase):
                     "src/calc.py,tests/test_imports.py",
                 )
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertNotIn("teste_enfraquecido", result.stdout)
+                self.assertNotIn("weakened_test", result.stdout)
 
     def test_non_import_change_in_existing_test_is_still_weakened(self):
         existing = self.repo / "tests" / "test_mixed.py"
@@ -243,7 +243,7 @@ class ScopeCheckTests(unittest.TestCase):
                     "src/calc.py,tests/test_mixed.py",
                 )
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("teste_enfraquecido", result.stdout)
+                self.assertIn("weakened_test", result.stdout)
 
     def test_skip_markers_rejected(self):
         markers = (
@@ -267,7 +267,7 @@ class ScopeCheckTests(unittest.TestCase):
                     *self.base_args(files="src/calc.py,tests/test_skip.py")
                 )
                 self.assertEqual(result.returncode, 2)
-                self.assertIn("skip_adicionado", result.stdout)
+                self.assertIn("skip_added", result.stdout)
 
     def test_skip_markers_word_boundary_with_exit_calls(self):
         new_test = self.repo / "tests" / "test_exit.py"
@@ -284,7 +284,7 @@ class ScopeCheckTests(unittest.TestCase):
             *self.base_args(files="src/calc.py,tests/test_exit.py")
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("skip_adicionado", result.stdout)
+        self.assertNotIn("skip_added", result.stdout)
 
         new_test.write_text(
             "import unittest\n\n\n"
@@ -296,7 +296,7 @@ class ScopeCheckTests(unittest.TestCase):
             *self.base_args(files="src/calc.py,tests/test_exit.py")
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("skip_adicionado", result.stdout)
+        self.assertIn("skip_added", result.stdout)
 
     def test_custom_test_patterns_override_defaults(self):
         spec = self.repo / "spec"
@@ -321,7 +321,7 @@ class ScopeCheckTests(unittest.TestCase):
         ]
         result = self.run_scope(*args)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("teste_enfraquecido", result.stdout)
+        self.assertIn("weakened_test", result.stdout)
 
     def test_red_approved_when_test_fails_on_baseline(self):
         new_test = self.repo / "tests" / "test_new_feature.py"
@@ -371,7 +371,7 @@ class ScopeCheckTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn(
-            "testes novos passam sem a implementação (não testam nada)",
+            "new tests pass without implementation (they do not test anything)",
             result.stdout,
         )
         worktrees = self._git_ok("worktree", "list", "--porcelain").stdout
@@ -384,7 +384,7 @@ class ScopeCheckTests(unittest.TestCase):
         )
         new_test = self.repo / "tests" / "test_fail_cmd.py"
         new_test.write_text(
-            "import neexistente_modulo\n", encoding="utf-8"
+            "import nonexistent_module\n", encoding="utf-8"
         )
         result = self.run_scope(
             *self.base_args(
@@ -413,7 +413,7 @@ class ScopeCheckTests(unittest.TestCase):
             "src/calc.py",
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("ERRO", result.stderr)
+        self.assertIn("ERROR", result.stderr)
 
         result = self.run_scope(
             "--repo",
@@ -424,7 +424,7 @@ class ScopeCheckTests(unittest.TestCase):
             "src/calc.py",
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("baseline inválido", result.stderr)
+        self.assertIn("invalid baseline", result.stderr)
 
 
 if __name__ == "__main__":
