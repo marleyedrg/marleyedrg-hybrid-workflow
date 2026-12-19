@@ -9,5 +9,5 @@
 - **Outline (>150 linhas):** em qualquer arquivo >150 linhas, extrair assinaturas/símbolos e ler só as faixas necessárias.
 - **Compact:** após `done`, rodar `compacted` e pedir `/compact` quando `slices_since_compact >= 2` ou antes da próxima fatia `--risk high`.
 - **Risco:** `--risk high` no fluxo pequeno (1–3 arquivos) exige `ok` explícito do usuário antes do despacho; `medium`/`high` exige gate adversarial (GO/RESHAPE/KILL).
-- **Modo experimental `ef`:** Executor-primeiro em tarefa pequena `low`; registrar `modo: ef|normal`; se falhar, 1 retry guiado — falhou de novo, devolve ao usuário.
+- **Modo experimental `ef`:** Executor-primeiro em tarefa pequena `low`; registrar `modo: ef|normal`; se falhar, 1 retry guiado — falhou de novo, devolve ao usuário. Em tarefas delegadas (especialmente `ef`), quando uma skill em `~/.agents/skills/<nome>/SKILL.md` se aplica, o Planejador pode só indicar o caminho no prompt para o Executor ler, seguir e rodar seus scripts de verificação no `Accept`.
 - **Detalhes completos:** `skill/SKILL.md` (sob demanda).

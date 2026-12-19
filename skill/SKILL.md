@@ -92,6 +92,11 @@ python3 "$SKILL_DIR/scripts/token_audit.py" [<transcript_full.jsonl>] [--by-phas
 - **Fluxo `ef`:** o Planejador entrega ao Executor somente o objetivo curto + arquivos permitidos + `Accept` verificável e deixa o Executor explorar e implementar primeiro; o Planejador valida depois (`git diff`, `Accept`, `scope_check.py` em escopo/testes).
 - **Falha:** se a validação falhar, 1 retry guiado (apontar o erro concreto e a correção mínima). Se falhar de novo, devolver ao usuário — não insistir nem trocar para modo normal no meio da mesma tarefa.
 - **Modo `normal`:** Planejador planeja com detalhe (contratos/casos) e o Executor só executa o plano.
+- **Delegação de skills (`~/.agents/skills/<nome>/SKILL.md`):** em tarefa delegada (especialmente `ef`), quando uma skill disponível em `~/.agents/skills/<nome>/SKILL.md` se aplica, o Planejador não precisa lê-la: basta indicar o caminho no prompt do despacho e exigir que o Executor leia, siga a skill e rode seus scripts de verificação no `Accept`. Exemplo:
+  ```text
+  Objetivo: <curto>. Files: <a, b>. Skill: leia e siga ~/.agents/skills/<nome>/SKILL.md.
+  Accept: <script de verificação da skill> && <check do projeto>
+  ```
 
 ## 6. Protocolo A/B da Fase 2 e Gates de decisão
 
