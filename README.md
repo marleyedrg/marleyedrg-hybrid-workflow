@@ -8,6 +8,7 @@ Two-AI workflow: a **Planner** (read-only) and an **Executor**
 - `bash`, `python3`
 - `herdr` on `PATH` (pane splitting)
 - At least one executor on `PATH`: `command-code` (deepseek), `claude`, `codex`, or `aider`
+- Optional: `trail` / `.trail/` for ADR-style project memory
 
 ## Installation
 
@@ -71,6 +72,11 @@ herdr-dispatch --wait --risk high --worker codex --timeout 900 --close <target_d
 complete runbook: dispatch, batch queue (`queue.py`), `/compact` checkpoint, and
 token audit (`skill/scripts/token_audit.py`). Consult it for tasks with 4+
 files or 2+ independent modules.
+
+## Project Memory (.trail/)
+
+The Planner checks `<repo_root>/.trail/` before planning and updates it only at
+closure. This is optional per repository; the workflow scripts do not require it.
 
 ## Structure
 
