@@ -77,7 +77,7 @@ class QueueV15Tests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         item = self.load_state()["items"][0]
-        self.assertEqual(item["status"], "executando")
+        self.assertEqual(item["status"], "running")
         self.assertEqual(item["baseline"], self.head)
 
     def test_start_with_baseline_dirty_tree_fails_code_2(self):
@@ -89,8 +89,8 @@ class QueueV15Tests(unittest.TestCase):
             "--baseline", self.head, "--repo", str(self.repo),
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("árvore suja", result.stderr)
-        self.assertEqual(self.load_state()["items"][0]["status"], "na_fila")
+        self.assertIn("dirty working tree", result.stderr)
+        self.assertEqual(self.load_state()["items"][0]["status"], "queued")
 
     def test_start_with_invalid_baseline_fails_code_2(self):
         self.init_single()
@@ -100,7 +100,7 @@ class QueueV15Tests(unittest.TestCase):
             "--baseline", "deadbeef", "--repo", str(self.repo),
         )
         self.assertEqual(result.returncode, 2)
-        self.assertIn("baseline inválido", result.stderr)
+        self.assertIn("invalid baseline", result.stderr)
 
     def test_fail_prints_rollback_instruction_without_executing(self):
         self.init_single()
@@ -114,12 +114,12 @@ class QueueV15Tests(unittest.TestCase):
         )
         dirty = self.repo / "a.txt"
         dirty.write_text("changed\n", encoding="utf-8")
-        result = self.run_queue("fail", "--id", "t1", "--reason", "erro")
+        result = self.run_queue("fail", "--id", "t1", "--reason", "error")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            f"rollback (Executor): git reset --hard {self.head}", result.stdout
+            f"rollback: git reset --hard {self.head}", result.stdout
         )
-        self.assertIn("(somente na branch de trabalho)", result.stdout)
+        self.assertIn("(working branch only)", result.stdout)
         self.assertEqual(dirty.read_text(encoding="utf-8"), "changed\n")
 
     def test_done_with_baseline_requires_record(self):
@@ -143,7 +143,7 @@ class QueueV15Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         state = self.load_state()
         item = state["items"][0]
-        self.assertEqual(item["status"], "concluido")
+        self.assertEqual(item["status"], "done")
         self.assertEqual(item["commit"], self.head)
         self.assertTrue(item["recorded"])
         self.assertEqual(state["slices_since_compact"], 1)
@@ -210,17 +210,17 @@ class QueueV15Tests(unittest.TestCase):
         self.assertEqual(self.run_queue("start", "--id", "t1").returncode, 0)
         self.run_queue(
             "record", "--id", "t1",
-            "--contract", "api retorna 200", "--deviation", "sem paginação",
+            "--contract", "api returns 200", "--deviation", "no pagination",
         )
         self.assertEqual(self.run_queue("validating", "--id", "t1").returncode, 0)
         self.assertEqual(self.run_queue("done", "--id", "t1").returncode, 0)
 
         result = self.run_queue("prompt", "--id", "t2")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Contratos reais de t1: api retorna 200", result.stdout)
-        self.assertIn("Regras de escopo:", result.stdout)
-        self.assertIn("Não altere testes fora", result.stdout)
-        self.assertIn("RELATÓRIO", result.stdout)
+        self.assertIn("Actual contracts from t1: api returns 200", result.stdout)
+        self.assertIn("Scope rules:", result.stdout)
+        self.assertIn("Do not modify tests outside", result.stdout)
+        self.assertIn("REPORT", result.stdout)
 
     def test_help_lists_record_and_compacted(self):
         result = subprocess.run(
@@ -258,23 +258,23 @@ class QueueV15Tests(unittest.TestCase):
         result = self.run_queue("start", "--id", "t1", "--retry")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            f"rollback (Executor): git reset --hard {self.head}", result.stdout
+            f"rollback: git reset --hard {self.head}", result.stdout
         )
-        self.assertIn("(somente na branch de trabalho)", result.stdout)
+        self.assertIn("(working branch only)", result.stdout)
         self.assertEqual(dirty.read_text(encoding="utf-8"), "dirty\n")
         item = self.load_state()["items"][0]
-        self.assertEqual(item["status"], "executando")
+        self.assertEqual(item["status"], "running")
         self.assertEqual(item["attempts"], 2)
 
         result = self.run_queue("start", "--id", "t1", "--retry")
         self.assertEqual(result.returncode, 2)
         self.assertIn(
-            "máx. 2 tentativas: replaneje a fatia (revisão tNr2) ou devolva ao usuário",
+            "max 2 attempts reached: replan slice (revision tNr2) or return to user",
             result.stderr,
         )
         self.assertEqual(self.load_state()["items"][0]["attempts"], 2)
 
-    def test_start_retry_allowed_from_validating_or_falhou(self):
+    def test_start_retry_allowed_from_validating_or_failed(self):
         self.init_single()
         self.add_item("t1")
         self.assertEqual(
@@ -288,7 +288,7 @@ class QueueV15Tests(unittest.TestCase):
         result = self.run_queue("start", "--id", "t1", "--retry")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            f"rollback (Executor): git reset --hard {self.head}", result.stdout
+            f"rollback: git reset --hard {self.head}", result.stdout
         )
 
         state = self.load_state()
@@ -297,7 +297,7 @@ class QueueV15Tests(unittest.TestCase):
         self.state.write_text(json.dumps(state), encoding="utf-8")
         result = self.run_queue("start", "--id", "t1", "--retry")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.load_state()["items"][0]["status"], "executando")
+        self.assertEqual(self.load_state()["items"][0]["status"], "running")
         self.assertEqual(self.load_state()["items"][0]["attempts"], 2)
 
     def test_start_retry_allowed_after_fail_with_baseline(self):
@@ -310,33 +310,33 @@ class QueueV15Tests(unittest.TestCase):
             ).returncode,
             0,
         )
-        result = self.run_queue("fail", "--id", "t1", "--reason", "assert falhou")
+        result = self.run_queue("fail", "--id", "t1", "--reason", "assertion failed")
         self.assertEqual(result.returncode, 0, result.stderr)
         item = self.load_state()["items"][0]
-        self.assertEqual(item["status"], "na_fila")
+        self.assertEqual(item["status"], "queued")
         self.assertEqual(item["attempts"], 1)
         result = self.run_queue("start", "--id", "t1", "--retry")
         self.assertEqual(result.returncode, 0, result.stderr)
         item = self.load_state()["items"][0]
-        self.assertEqual(item["status"], "executando")
+        self.assertEqual(item["status"], "running")
         self.assertEqual(item["attempts"], 2)
         self.assertIn(
-            f"rollback (Executor): git reset --hard {self.head}", result.stdout
+            f"rollback: git reset --hard {self.head}", result.stdout
         )
 
-    def test_init_from_plan_preserves_casos_and_legacy_state_without_casos(self):
+    def test_init_from_plan_preserves_cases_and_legacy_state_without_cases(self):
         plan = Path(self.tmp.name) / "plan.md"
         plan.write_text(
-            "### Slice t1 — Com casos\n"
+            "### Slice t1 — With cases\n"
             "- **Risk:** low | **Files:** a.py | **Deps:** - | **Contracts:** -\n"
-            "- **Casos:** caso um; caso dois\n"
+            "- **Cases:** case one; case two\n"
             "- **Accept:** pytest -q\n",
             encoding="utf-8",
         )
         result = self.run_queue("init", "--from-plan", str(plan))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            self.load_state()["items"][0]["casos"], ["caso um", "caso dois"]
+            self.load_state()["items"][0]["casos"], ["case one", "case two"]
         )
 
         legacy = {
@@ -347,7 +347,7 @@ class QueueV15Tests(unittest.TestCase):
             "items": [
                 {
                     "id": "t1",
-                    "title": "Legado",
+                    "title": "Legacy",
                     "files": ["a.py"],
                     "contracts": [],
                     "deps": [],
@@ -365,43 +365,43 @@ class QueueV15Tests(unittest.TestCase):
         self.state.write_text(json.dumps(legacy), encoding="utf-8")
         result = self.run_queue("show", "--id", "t1", "--prompt")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("Casos:\n", result.stdout)
+        self.assertNotIn("Cases:\n", result.stdout)
         result = self.run_queue("status")
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_show_prompt_includes_casos_dep_contracts_and_rules(self):
+    def test_show_prompt_includes_cases_dep_contracts_and_rules(self):
         plan = Path(self.tmp.name) / "plan.md"
         plan.write_text(
             "### Slice t1 — Base\n"
             "- **Risk:** low | **Files:** a.py | **Deps:** - | **Contracts:** -\n"
             "- **Accept:** pytest -q\n"
-            "### Slice t2 — Dependente\n"
+            "### Slice t2 — Dependent\n"
             "- **Risk:** low | **Files:** b.py | **Deps:** `t1` | **Contracts:** api\n"
-            "- **Casos:** caso um; caso dois\n"
+            "- **Cases:** case one; case two\n"
             "- **Accept:** pytest -q\n",
             encoding="utf-8",
         )
         result = self.run_queue("init", "--from-plan", str(plan))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.run_queue("start", "--id", "t1").returncode, 0)
-        self.run_queue("record", "--id", "t1", "--contract", "api retorna 200")
+        self.run_queue("record", "--id", "t1", "--contract", "api returns 200")
         self.assertEqual(self.run_queue("validating", "--id", "t1").returncode, 0)
         self.assertEqual(self.run_queue("done", "--id", "t1").returncode, 0)
 
         result = self.run_queue("show", "--id", "t2", "--prompt")
         self.assertEqual(result.returncode, 0, result.stderr)
         out = result.stdout
-        self.assertIn("Casos:", out)
-        self.assertIn("- caso um", out)
-        self.assertIn("- caso dois", out)
-        self.assertIn("Contratos reais de t1: api retorna 200", out)
-        self.assertIn("pode ler outros arquivos", out)
-        self.assertIn("só pode editar", out)
-        self.assertIn("Escreva testes para cada item de Casos:", out)
-        self.assertIn("só adicionar linhas", out)
+        self.assertIn("Cases:", out)
+        self.assertIn("- case one", out)
+        self.assertIn("- case two", out)
+        self.assertIn("Actual contracts from t1: api returns 200", out)
+        self.assertIn("may read other files", out)
+        self.assertIn("may only edit", out)
+        self.assertIn("Write tests for each item in Cases:", out)
+        self.assertIn("only add lines", out)
         self.assertIn("skip/xfail", out)
         self.assertIn("Accept", out)
-        self.assertIn("RELATÓRIO", out)
+        self.assertIn("REPORT", out)
         for field in ("STATUS", "FILES", "DEVIATIONS", "TESTS", "TESTS_ADDED", "NOTES"):
             self.assertIn(field, out)
 
@@ -414,15 +414,15 @@ class QueueV15Tests(unittest.TestCase):
         self.assertEqual(out1.returncode, 0, out1.stderr)
         self.assertEqual(out2.returncode, 0, out2.stderr)
         self.assertEqual(out1.stdout.split("ID:", 1)[0], out2.stdout.split("ID:", 1)[0])
-        self.assertIn("Regras de escopo:", out1.stdout.split("ID:", 1)[0])
+        self.assertIn("Scope rules:", out1.stdout.split("ID:", 1)[0])
 
-    def test_init_from_plan_without_markdown_bold_and_objetivo_in_prompt(self):
+    def test_init_from_plan_without_markdown_bold_and_objective_in_prompt(self):
         plan = Path(self.tmp.name) / "plan.md"
         plan.write_text(
-            "### Slice t1 — Sem negrito\n"
+            "### Slice t1 — No bold\n"
             "- Files: a.py\n"
             "- Risk: low\n"
-            "- Objetivo: fazer X\n"
+            "- Objective: do X\n"
             "- Accept: pytest -q\n",
             encoding="utf-8",
         )
@@ -432,10 +432,10 @@ class QueueV15Tests(unittest.TestCase):
         self.assertEqual(item["id"], "t1")
         self.assertEqual(item["risk"], "low")
         self.assertEqual(item["files"], ["a.py"])
-        self.assertEqual(item["objetivo"], "fazer X")
+        self.assertEqual(item["objetivo"], "do X")
         result = self.run_queue("show", "--id", "t1", "--prompt")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Objetivo: fazer X", result.stdout)
+        self.assertIn("Objective: do X", result.stdout)
 
     def test_start_retry_prints_git_clean_fd(self):
         self.init_single()
@@ -448,7 +448,7 @@ class QueueV15Tests(unittest.TestCase):
         result = self.run_queue("start", "--id", "t1", "--retry")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(
-            f"rollback (Executor): git reset --hard {self.head} && git clean -fd",
+            f"rollback: git reset --hard {self.head} && git clean -fd",
             result.stdout,
         )
 
