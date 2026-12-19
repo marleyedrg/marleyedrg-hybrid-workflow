@@ -278,7 +278,7 @@ if lines:
     start = None
     for i in range(len(lines) - 1, -1, -1):
         marker = lines[i].upper()
-        if "RELATÓRIO" in marker or "RELATORIO" in marker:
+        if "REPORT" in marker:
             start = i
             break
 

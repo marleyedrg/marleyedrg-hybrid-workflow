@@ -109,15 +109,15 @@ class DispatchWaitSummaryTests(unittest.TestCase):
 
     def test_wait_close_prints_report_block(self):
         pane_text = (
-            "comando antigo\n"
+            "old command\n"
             "step 1\n"
             "step 2\n"
             "\n"
-            "RELATÓRIO\n"
+            "REPORT\n"
             "status: ok\n"
             "\n"
-            "arquivos: 2\n"
-            "testes: verdes\n"
+            "files: 2\n"
+            "tests: green\n"
             "\n\n"
         )
         result = self.run_dispatch(pane_text)
@@ -125,15 +125,15 @@ class DispatchWaitSummaryTests(unittest.TestCase):
         lines = result.stdout.splitlines()
         self.assertEqual(lines[0], PANE_ID)
         block = lines[1:]
-        self.assertEqual(block[0], "RELATÓRIO")
+        self.assertEqual(block[0], "REPORT")
         self.assertIn("status: ok", block)
-        self.assertIn("arquivos: 2", block)
+        self.assertIn("files: 2", block)
         self.assertNotIn("step 1", block)
-        self.assertNotIn("comando antigo", block)
+        self.assertNotIn("old command", block)
         self.assertNotIn("", block)
 
     def test_wait_close_falls_back_to_last_lines(self):
-        pane_lines = ["linha %d" % i for i in range(1, 21)]
+        pane_lines = ["line %d" % i for i in range(1, 21)]
         pane_text = "\n".join(pane_lines) + "\n\n\n"
         result = self.run_dispatch(pane_text)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -141,11 +141,11 @@ class DispatchWaitSummaryTests(unittest.TestCase):
         self.assertEqual(lines[0], PANE_ID)
         block = lines[1:]
         self.assertEqual(len(block), 15)
-        self.assertEqual(block[0], "linha 6")
-        self.assertEqual(block[-1], "linha 20")
+        self.assertEqual(block[0], "line 6")
+        self.assertEqual(block[-1], "line 20")
 
     def test_wait_close_survives_read_failure(self):
-        result = self.run_dispatch("RELATÓRIO\nstatus: ok\n", read_fail=True)
+        result = self.run_dispatch("REPORT\nstatus: ok\n", read_fail=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = result.stdout.splitlines()
         self.assertEqual(lines[0], PANE_ID)
