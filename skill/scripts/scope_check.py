@@ -36,6 +36,7 @@ SKIP_WORD_MARKERS = (
     ("xit(", re.compile(r"\bxit\(")),
     ("xdescribe(", re.compile(r"\bxdescribe\(")),
 )
+IMPORT_DECLARATION_RE = re.compile(r"^(?:import\s+\S|from\s+\S+\s+import\s+)")
 RED_TAIL_LINES = 15
 
 
@@ -173,8 +174,16 @@ def current_content(repo: str, path: str) -> str | None:
         return None
 
 
+def is_import_declaration(line: str) -> bool:
+    code = line.strip().split("#", 1)[0].strip()
+    return bool(code) and bool(IMPORT_DECLARATION_RE.match(code))
+
+
 def diff_lines(
-    base_text: str | None, cur_text: str | None
+    base_text: str | None,
+    cur_text: str | None,
+    *,
+    ignore_import_removals: bool = False,
 ) -> tuple[bool, list[tuple[int, str]]]:
     base_lines = (base_text or "").splitlines(keepends=True)
     cur_lines = (cur_text or "").splitlines(keepends=True)
@@ -183,7 +192,12 @@ def diff_lines(
     added: list[tuple[int, str]] = []
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag in ("delete", "replace"):
-            weakened = True
+            removed = base_lines[i1:i2]
+            only_imports = bool(removed) and all(
+                is_import_declaration(line) for line in removed
+            )
+            if not (ignore_import_removals and only_imports):
+                weakened = True
         if tag in ("insert", "replace"):
             for offset, line in enumerate(cur_lines[j1:j2], start=j1 + 1):
                 added.append((offset, line))
@@ -290,7 +304,11 @@ def run_checks(args: argparse.Namespace) -> dict[str, Any]:
         else:
             base_for_diff = base_text
         cur_text = current_content(repo, path)
-        weakened, added = diff_lines(base_for_diff, cur_text)
+        weakened, added = diff_lines(
+            base_for_diff,
+            cur_text,
+            ignore_import_removals=base_text is not None,
+        )
         if base_text is not None and weakened:
             failures.append(
                 {

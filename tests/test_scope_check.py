@@ -171,6 +171,80 @@ class ScopeCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("teste_enfraquecido", result.stdout)
 
+    def test_import_only_removal_in_existing_test_is_not_weakened(self):
+        existing = self.repo / "tests" / "test_imports.py"
+        original = (
+            "import unittest\n"
+            "from src import calc\n\n\n"
+            "class ImportTests(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        self.assertEqual(calc.add(1, 1), 2)\n"
+        )
+        existing.write_text(original, encoding="utf-8")
+        self._git("add", "tests/test_imports.py")
+        self._git("commit", "-q", "-m", "add existing import test")
+        baseline = self._git("rev-parse", "HEAD").stdout.strip()
+
+        variants = (
+            ("from src import calc", "from src import calc, add"),
+            ("import unittest", "import unittest, sys"),
+        )
+        for old, new in variants:
+            with self.subTest(change=new):
+                existing.write_text(original.replace(old, new), encoding="utf-8")
+                result = self.run_scope(
+                    "--repo",
+                    str(self.repo),
+                    "--baseline",
+                    baseline,
+                    "--files",
+                    "src/calc.py,tests/test_imports.py",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("teste_enfraquecido", result.stdout)
+
+    def test_non_import_change_in_existing_test_is_still_weakened(self):
+        existing = self.repo / "tests" / "test_mixed.py"
+        original = (
+            "import unittest\n"
+            "from src import calc\n\n\n"
+            "class MixedTests(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        self.assertEqual(calc.add(1, 1), 2)\n"
+        )
+        existing.write_text(original, encoding="utf-8")
+        self._git("add", "tests/test_mixed.py")
+        self._git("commit", "-q", "-m", "add existing mixed test")
+        baseline = self._git("rev-parse", "HEAD").stdout.strip()
+
+        variants = {
+            "alter_assertion": original.replace(
+                "self.assertEqual(calc.add(1, 1), 2)", "self.assertTrue(True)"
+            ),
+            "remove_assertion": original.replace(
+                "        self.assertEqual(calc.add(1, 1), 2)\n", ""
+            ),
+            "import_and_non_import": original.replace(
+                "from src import calc", "from src import calc, add"
+            ).replace(
+                "        self.assertEqual(calc.add(1, 1), 2)\n", "        pass\n"
+            ),
+        }
+        for name, content in variants.items():
+            with self.subTest(change=name):
+                self.assertNotEqual(content, original)
+                existing.write_text(content, encoding="utf-8")
+                result = self.run_scope(
+                    "--repo",
+                    str(self.repo),
+                    "--baseline",
+                    baseline,
+                    "--files",
+                    "src/calc.py,tests/test_mixed.py",
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("teste_enfraquecido", result.stdout)
+
     def test_skip_markers_rejected(self):
         markers = (
             "@unittest.skip('x')\n",
