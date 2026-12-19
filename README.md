@@ -1,3 +1,11 @@
+<p align="center">
+  <img src="assets/logo.gif" width="180" alt="Hybrid Workflow logo">
+</p>
+
+<p align="center">
+  Static SVG: <a href="assets/logo.svg">assets/logo.svg</a>
+</p>
+
 # Hybrid Workflow
 
 Two-AI workflow: a **Planner** (read-only) and an **Executor**
@@ -88,6 +96,7 @@ for the tool that manages `.trail/`.
 ## Structure
 
 ```text
+assets/                   logo assets (logo.gif, logo.svg)
 bin/herdr-dispatch        multi-AI dispatch via herdr pane
 rules/global-rule.md      Planner global rule (GEMINI.md/CLAUDE.md/AGENTS.md)
 skill/SKILL.md            single workflow runbook

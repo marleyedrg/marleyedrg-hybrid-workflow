@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Hybrid Workflow — Upside-Down Antigravity Whale</title>
+
+  <!-- Soft light background -->
+  <rect width="256" height="256" rx="36" fill="#F4F7FC"/>
+
+  <!-- Antigravity levitation shadow/ring below -->
+  <ellipse cx="128" cy="216" rx="44" ry="7.5" fill="#1B2B4B" opacity="0.10"/>
+  <ellipse cx="128" cy="216" rx="26" ry="3.8" fill="#10B981" opacity="0.22"/>
+
+  <!-- Dynamic tilted orbital ring -->
+  <ellipse cx="128" cy="118" rx="94" ry="48" transform="rotate(20 128 118)"
+           fill="none" stroke="#1B2B4B" stroke-width="2.8" stroke-dasharray="6 8" opacity="0.26"/>
+
+  <!-- Sleek green orbital energy arcs -->
+  <path d="M 48 84 A 94 48 20 0 1 132 66" fill="none" stroke="#10B981" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M 206 154 A 94 48 20 0 1 124 172" fill="none" stroke="#10B981" stroke-width="4.5" stroke-linecap="round"/>
+
+  <!-- Floating zero-G connection nodes & sparks -->
+  <circle cx="48" cy="144" r="6" fill="#10B981" stroke="#1B2B4B" stroke-width="3"/>
+  <circle cx="206" cy="90" r="6" fill="#10B981" stroke="#1B2B4B" stroke-width="3"/>
+  <circle cx="178" cy="182" r="4" fill="#FFFFFF" stroke="#1B2B4B" stroke-width="2.8"/>
+  <circle cx="72" cy="54" r="3.5" fill="#10B981"/>
+  <circle cx="196" cy="130" r="3" fill="#3B6CE8" opacity="0.6"/>
+  <path d="M 44 58 L 44 68 M 39 63 L 49 63" stroke="#10B981" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Smaller, centered upside-down floating blue whale -->
+  <g transform="translate(128 118) rotate(-12) scale(0.84 -0.84) translate(-134 -120)">
+    <!-- Far pectoral fin (adds whale depth/silhouette) -->
+    <path d="M 104 156 C 114 170, 128 176, 134 172 C 132 162, 124 154, 114 150 Z"
+          fill="#2B55C4" stroke="#1B2B4B" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+
+    <!-- Whale body + graceful tail fluke -->
+    <path d="
+      M 78 144
+      C 72 118, 90 96, 118 96
+      C 144 96, 162 96, 178 76
+      C 170 60, 158 48, 144 46
+      C 160 36, 178 44, 188 62
+      C 198 46, 214 42, 224 54
+      C 214 68, 200 74, 192 84
+      C 188 120, 164 158, 124 166
+      C 96 170, 82 162, 78 144 Z
+    " fill="#3B6CE8" stroke="#1B2B4B" stroke-width="5.5" stroke-linejoin="round" stroke-linecap="round"/>
+
+    <!-- Blue whale ventral pleats (classic rorqual belly grooves) -->
+    <path d="M 88 156 C 108 164, 134 162, 154 148" fill="none" stroke="#1B2B4B" stroke-width="2.4" stroke-linecap="round" opacity="0.38"/>
+    <path d="M 96 161 C 114 167, 134 165, 148 156" fill="none" stroke="#1B2B4B" stroke-width="2.2" stroke-linecap="round" opacity="0.32"/>
+
+    <!-- Subtle tail fluke center line -->
+    <path d="M 188 62 C 186 72, 183 80, 178 88" fill="none" stroke="#1B2B4B" stroke-width="2.6" stroke-linecap="round" opacity="0.35"/>
+
+    <!-- Cute upside-down whale face with smile -->
+    <circle cx="94" cy="128" r="4" fill="#1B2B4B"/>
+    <circle cx="112" cy="128" r="4" fill="#1B2B4B"/>
+    <path d="M 98 139 Q 103 145 108 139" fill="none" stroke="#1B2B4B" stroke-width="3.4" stroke-linecap="round"/>
+
+    <!-- Blowhole notch + compact zero-G spout spray -->
+    <path d="M 109 98 C 111 94, 115 94, 117 98" fill="none" stroke="#1B2B4B" stroke-width="2.6" stroke-linecap="round" opacity="0.45"/>
+    <path d="M 113 90 C 112 81, 107 75, 100 73" fill="none" stroke="#10B981" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M 113 90 C 116 80, 123 75, 129 75" fill="none" stroke="#10B981" stroke-width="3.6" stroke-linecap="round"/>
+    <circle cx="98" cy="67" r="2.8" fill="#10B981"/>
+    <circle cx="133" cy="69" r="2.6" fill="#3B6CE8"/>
+
+    <!-- Front pectoral fin (smooth organic curve) -->
+    <path d="M 140 135 C 156 138, 171 151, 167 166 C 152 167, 138 156, 134 142 C 133 137, 136 134, 140 135 Z"
+          fill="#3B6CE8" stroke="#1B2B4B" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M 143 145 C 149 149, 155 153, 159 157" fill="none" stroke="#1B2B4B" stroke-width="2" stroke-linecap="round" opacity="0.28"/>
+  </g>
+
+  <!-- Subtle antigravity levitation waves under whale -->
+  <path d="M 104 192 Q 128 198 152 192" fill="none" stroke="#10B981" stroke-width="3" stroke-linecap="round" opacity="0.7"/>
+  <path d="M 114 202 Q 128 206 142 202" fill="none" stroke="#1B2B4B" stroke-width="2.5" stroke-linecap="round" opacity="0.35"/>
+</svg>
