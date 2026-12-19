@@ -1,74 +1,74 @@
 ---
 name: hybrid-workflow
 description: >-
-  Runbook declarativo do Hybrid Workflow: despacho via herdr-dispatch, fila em
-  lote com queue.py e checkpoint /compact. Use para 4+ arquivos, 2+ módulos
-  independentes, varreduras, refactors ou features em fatias.
+  Declarative Hybrid Workflow runbook: dispatch via herdr-dispatch, batch queue
+  with queue.py, and /compact checkpoint. Use for 4+ files, 2+ independent
+  modules, sweeps, refactors, or slice-based features.
 ---
 
 # Hybrid Workflow
 
-Fonte única de verdade para Planejador + Executor (qualquer IA).
+Single source of truth for Planner + Executor (any AI).
 
-> **Resumo operacional v1.5+:** carregue `SKILL.core.md` (≤18 linhas) por padrão; este arquivo é a referência completa, consultada sob demanda.
+> **v1.5+ operational summary:** load `SKILL.core.md` (≤18 lines) by default; this file is the complete reference, consulted on demand.
 
-## 1. Despacho (`herdr-dispatch --wait --close`)
+## 1. Dispatch (`herdr-dispatch --wait --close`)
 
-Sintaxe: `herdr-dispatch --wait --close [--worker <perfil>] [--risk <low|medium|high>] [--timeout <sec>] <target_dir> "<prompt>"`
+Syntax: `herdr-dispatch --wait --close [--worker <profile>] [--risk <low|medium|high>] [--timeout <sec>] <target_dir> "<prompt>"`
 
-- `--worker`: `deepseek` (padrão), `claude`, `codex`, `aider` ou custom (`HYBRID_WORKER_CMD`); padrão do usuário em `~/.config/hybrid-workflow/env`.
-- `--risk <low|medium|high>`: escolhe o worker por `HYBRID_WORKER_LOW/MEDIUM/HIGH` quando `--worker` não é passado (precedência: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`).
-- `--timeout <sec>`: teto de espera (padrão 300s); só em fatias pesadas.
-- `--close`: obrigatório por padrão para fechar o pane ao concluir (omitir apenas se precisar inspecionar o pane aberto).
-- Prompt ultra-enxuto: caminho do plano + seção/fatia + 1 restrição não-óbvia; nunca repetir o que já está no plano.
-- `--risk high` no fluxo pequeno (1–3 arquivos) exige `ok` explícito do usuário antes de despachar.
-- Antes de concluir: revisar `git diff` e rodar os critérios de aceite localmente; falha = máx. 2 tentativas (`queue.py start --retry`), depois `replan` (revisão tNr2) ou devolver ao usuário.
-- `Accept` = comando executável; saída mínima no sucesso e completa em falha.
-- **Validação por script:** `scope_check.py` (escopo, integridade de testes, skip/xfail e `--red` em `medium`/`high`); em `medium`/`high`, gate adversarial obrigatório (`GO`/`RESHAPE`/`KILL`).
-- **Outline (>150 linhas):** para qualquer arquivo >150 linhas, extrair assinaturas/símbolos e ler só as faixas necessárias.
-- **100% Executor escreve/muta:** toda escrita (código e testes) e comando mutador (incluindo rollback `git reset --hard <baseline>`) é do Executor, nunca do Planejador. Rollback com baseline é impresso pelo `queue.py` e executado somente pelo Executor na branch de trabalho.
-- **Commits:** sem trailers de atribuição automáticos; preservar `user.name`/`user.email` do Git.
-- **Modo experimental `ef`:** Executor-primeiro em tarefa pequena `low` (seção 5).
+- `--worker`: `deepseek` (default), `claude`, `codex`, `aider`, or custom (`HYBRID_WORKER_CMD`); user default in `~/.config/hybrid-workflow/env`.
+- `--risk <low|medium|high>`: picks the worker via `HYBRID_WORKER_LOW/MEDIUM/HIGH` when `--worker` is not passed (precedence: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`).
+- `--timeout <sec>`: wait cap (default 300s); only on heavy slices.
+- `--close`: mandatory by default to close the pane on completion (omit only if you need to inspect the open pane).
+- Ultra-lean prompt: plan path + section/slice + 1 non-obvious constraint; never repeat what is already in the plan.
+- `--risk high` in the small flow (1–3 files) requires explicit user `ok` before dispatching.
+- Before finishing: review `git diff` and run the acceptance criteria locally; failure = max. 2 attempts (`queue.py start --retry`), then `replan` (revision tNr2) or return to the user.
+- `Accept` = executable command; minimal output on success and complete output on failure.
+- **Script validation:** `scope_check.py` (scope, test integrity, skip/xfail, and `--red` on `medium`/`high`); on `medium`/`high`, mandatory adversarial gate (`GO`/`RESHAPE`/`KILL`).
+- **Outline (>150 lines):** for any file >150 lines, extract signatures/symbols and read only the necessary ranges.
+- **100% Executor writes/mutates:** all writing (code and tests) and mutating commands (including rollback `git reset --hard <baseline>`) belong to the Executor, never the Planner. Baseline rollback is printed by `queue.py` and executed only by the Executor on the working branch.
+- **Commits:** no automatic attribution trailers; preserve Git `user.name`/`user.email`.
+- **`ef` experimental mode:** Executor-first on a small `low` task (section 5).
 
-## 2. Fila em Lote (`scripts/queue.py`)
+## 2. Batch Queue (`scripts/queue.py`)
 
-- **Gatilho:** 4+ arquivos ou 2+ módulos independentes.
-- **Plano único fora do repo, imutável:** `## Slice t1..tN`, `## Invariantes Críticas`; estado único em `<scratch>/hybrid-queue.json` (injetado pelo `hook_guard.py`) — nunca `## Estado da Fila` no Markdown, zero `edit_file` no plano entre fatias.
-- **Template Spec-First compacto (compatível com `queue.py init --from-plan`)** — concentre tokens em assinaturas, tipos, invariantes, bordas e `Casos:` (sem seção final duplicada de aceites):
+- **Trigger:** 4+ files or 2+ independent modules.
+- **Single plan outside the repo, immutable:** `## Slice t1..tN`, `## Critical Invariants`; single state in `<scratch>/hybrid-queue.json` (injected by `hook_guard.py`) — never `## Queue State` in Markdown, zero `edit_file` on the plan between slices.
+- **Compact Spec-First template (compatible with `queue.py init --from-plan`)** — concentrate tokens on signatures, types, invariants, edge cases, and `Cases:` (no duplicated final acceptance section):
   ```markdown
-  ### Slice t1 — <Título curto>
+  ### Slice t1 — <short title>
   - **Risk:** `low` | **Files:** `a.py, b.py` | **Deps:** `-` | **Contracts:** `-`
   - **Accept:** `pytest tests/test_a.py -q`
-  - **Casos:** caso 1; caso 2 (itens verificáveis, um por linha ou lista)
-  - **Spec:** assinaturas exatas, tipos, regras de borda (zero prosa redundante).
+  - **Cases:** case 1; case 2 (verifiable items, one per line or list)
+  - **Spec:** exact signatures, types, edge rules (zero redundant prose).
   ```
-- **Fluxo (v1.5+):** `init --from-plan <plan.md>` (uma chamada; valida IDs/risk/files/Accept e teto de 3 arquivos/fatia) `→ start --id <id> [--baseline <sha>] [--retry] → show --id <id> --prompt [--plan <p>] [--constraint <t>] [--report <p>] → validating --id <id> → record --id <id> [--contract ...] [--deviation ...] [--none] → done --id <id> [--commit <sha>] | fail --id <id> --reason "..."`; `approve` para `--risk high`, `replan --id <id>`, `status [--json]`, `compacted`; `add` só para ajustes manuais. `prompt` continua como alias retrocompatível de `show --prompt`.
-- **`show --prompt`:** imprime bloco da fatia (com `Casos:`), `actual_contracts` das `Deps` e as regras de escopo/teste: pode ler outros arquivos; só edita os de `Files`; testes para cada item de `Casos:`; em teste existente só adicionar linhas; sem skip/xfail; rodar `Accept`; terminar com `RELATÓRIO` ≤10 linhas (`STATUS`, `FILES`, `DEVIATIONS`, `TESTS`, `TESTS_ADDED`, `NOTES`).
-- **Baseline:** `start --baseline <sha>` exige árvore limpa (`git status --porcelain`); árvore suja ou SHA inválido sai com código 2 (sem stash automático). Fatia com baseline exige `record` ou `--none` antes de `done`; `done --commit <sha>` grava o commit. `fail`/`start --retry` imprimem `rollback (Executor): git reset --hard <baseline> (somente na branch de trabalho)` sem executar git; o Executor aplica.
-- **Retry:** `start --retry` não exige árvore limpa nem status `na_fila` se já houve baseline/tentativa; incrementa `attempts`; na 3ª tentativa sai com código 2 (`máx. 2 tentativas: replaneje a fatia (revisão tNr2) ou devolva ao usuário`).
-- **Scope check:** `scope_check.py --repo <path> --baseline <sha> --files <a,b,c> [--ignore <glob,...>] [--tests <glob,...>] [--red "<comando>"] [--json]` — código 0 se passa, 2 se falha; verifica `fora_do_escopo`, `teste_enfraquecido`, `skip_adicionado` e `vermelho` (teste deve falhar no baseline; worktree temporário é sempre removido; árvore do usuário intocada). `--red` exigido em `medium`/`high`.
-- **Marcha:** `serial` (padrão) ou `worktree`/`parallel` (teto 3 simultâneas, apenas itens sem arquivos/contratos em comum).
-- **`--risk` (na dúvida, sobe um nível):** `high` = auth/permissoes, dinheiro/faturamento, schema/migracao de banco, segredos/seguranca, delecao irreversivel ou scripts de infra/instalacao; `medium` = logica de negocio core, contratos de API, concorrencia/estado compartilhado ou refactor com multiplos chamadores; `low` = docs, testes isolados, UI/estilo simples ou arquivos novos sem efeito colateral.
-- **Gate de validacao:** `low` = diff + checks locais; `medium`/`high` = revisao adversarial (plano x git diff) com evidencia `arquivo:linha` e veredito `GO` (`done`), `RESHAPE` (`fail`) ou `KILL` (replan).
+- **Flow (v1.5+):** `init --from-plan <plan.md>` (single call; validates IDs/risk/files/Accept and the 3-file-per-slice cap) `→ start --id <id> [--baseline <sha>] [--retry] → show --id <id> --prompt [--plan <p>] [--constraint <t>] [--report <p>] → validating --id <id> → record --id <id> [--contract ...] [--deviation ...] [--none] → done --id <id> [--commit <sha>] | fail --id <id> --reason "..."`; `approve` for `--risk high`, `replan --id <id>`, `status [--json]`, `compacted`; `add` only for manual adjustments. `prompt` remains a backwards-compatible alias for `show --prompt`.
+- **`show --prompt`:** prints the slice block (with `Cases:`), `actual_contracts` from `Deps`, and scope/test rules: may read other files; only edits those in `Files`; tests for each item in `Cases:`; in an existing test add lines only; no skip/xfail; run `Accept`; finish with a `REPORT` ≤10 lines (`STATUS`, `FILES`, `DEVIATIONS`, `TESTS`, `TESTS_ADDED`, `NOTES`).
+- **Baseline:** `start --baseline <sha>` requires a clean tree (`git status --porcelain`); a dirty tree or invalid SHA exits with code 2 (no automatic stash). A slice with a baseline requires `record` or `--none` before `done`; `done --commit <sha>` records the commit. `fail`/`start --retry` print `rollback (Executor): git reset --hard <baseline> (working branch only)` without executing git; the Executor applies it.
+- **Retry:** `start --retry` does not require a clean tree or `queued` status if a baseline/attempt already exists; increments `attempts`; on the 3rd attempt exits with code 2 (`max 2 attempts reached: replan slice (revision tNr2) or return to the user`).
+- **Scope check:** `scope_check.py --repo <path> --baseline <sha> --files <a,b,c> [--ignore <glob,...>] [--tests <glob,...>] [--red "<command>"] [--json]` — code 0 if it passes, 2 if it fails; checks `out_of_scope`, `weakened_test`, `skip_added`, and `red_check` (test must fail on the baseline; temporary worktree is always removed; user tree untouched). `--red` required on `medium`/`high`.
+- **March:** `serial` (default) or `worktree`/`parallel` (cap of 3 simultaneous, only items with no shared files/contracts).
+- **`--risk` (when in doubt, go up one level):** `high` = auth/permissions, money/billing, database schema/migration, secrets/security, irreversible deletion, or infra/install scripts; `medium` = core business logic, API contracts, concurrency/shared state, or refactor with multiple callers; `low` = docs, isolated tests, simple UI/style, or new files with no side effects.
+- **Validation gate:** `low` = diff + local checks; `medium`/`high` = adversarial review (plan x git diff) with `file:line` evidence and verdict `GO` (`done`), `RESHAPE` (`fail`), or `KILL` (replan).
 
-## 3. Checkpoint 0 e `/compact`
+## 3. Checkpoint 0 and `/compact`
 
-- **Checkpoint 0 (condicional em plano de fila, 4+ arquivos):** ao entregar o plano, exigir aprovação via **`/compact aprovado`** antes de `t1` **apenas quando o planejamento foi pesado** (>10k–12k tokens ou múltiplas leituras de código/skills) — descarta da janela o prompt `/plan`, as leituras exploratórias e o payload do `write_file` (o plano permanece salvo em disco para `t1..tN`). Em planos leves, aprovar direto sem `/compact` para não desperdiçar output de sumarização.
-- **Entre fatias:** ao fechar `tN`, validar localmente, registrar via `queue.py validating`/`record`/`done` e encerrar o turno pedindo `/compact` antes de `tN+1` (sem editar o plano). Rodar `queue.py compacted` após o compact quando `slices_since_compact >= 2` ou antes da próxima fatia `--risk high`.
-- Na retomada, ler apenas: `queue.py status` + `## Slice tN+1` (estado também é injetado pelo `hook_guard.py`).
-- Nunca reler arquivos/diffs de fatias `done`.
-- Validacao com saida minima no sucesso (ex.: `git diff --stat`, `pytest -q`) e erro completo em falha; usar subagente leve apenas para localizar arquivos, mantendo leitura direta de codigo critico no Planejador.
+- **Checkpoint 0 (conditional on queue plan, 4+ files):** when delivering the plan, require approval via **`/compact approved`** before `t1` **only when planning was heavy** (>10k–12k tokens or multiple code/skill reads) — it discards from the window the `/plan` prompt, exploratory reads, and the `write_file` payload (the plan stays saved on disk for `t1..tN`). For light plans, approve directly without `/compact` to avoid wasting summarization output.
+- **Between slices:** when closing `tN`, validate locally, record via `queue.py validating`/`record`/`done`, and end the turn asking for `/compact` before `tN+1` (without editing the plan). Run `queue.py compacted` after compaction when `slices_since_compact >= 2` or before the next `--risk high` slice.
+- On resume, read only: `queue.py status` + `## Slice tN+1` (state is also injected by `hook_guard.py`).
+- Never re-read files/diffs from `done` slices.
+- Validation with minimal output on success (e.g., `git diff --stat`, `pytest -q`) and full error output on failure; use a light subagent only to locate files, keeping direct reading of critical code in the Planner.
 
-## 4. Contrato dos Scripts e Comandos Rápidos
+## 4. Script Contract and Quick Commands
 
-- **Não leia o código-fonte de `queue.py`, `scope_check.py`, `token_audit.py` ou `herdr-dispatch`; use os comandos abaixo.**
-- `token_audit.py [<transcript_full.jsonl>]`: saída = tokens reais do Planejador, breakdown por categoria, top 10 diretos e top 5 acumulados; `--by-phase` adiciona custo ponderado por fase (pesos padrão `1/0.1/5` são placeholders — substitua pelos preços do provedor) e indicadores extras. Sem argumento, usa o transcript mais recente.
-- `scope_check.py`: valida escopo/testes/vermelho após a fatia; nunca toca a árvore do usuário (usa git worktree temporário em `--red`).
+- **Do not read the source code of `queue.py`, `scope_check.py`, `token_audit.py`, or `herdr-dispatch`; use the commands below.**
+- `token_audit.py [<transcript_full.jsonl>]`: output = actual Planner tokens, breakdown by category, top 10 direct and top 5 accumulated; `--by-phase` adds weighted cost by phase (default weights `1/0.1/5` are placeholders — replace with provider prices) and extra indicators. With no argument, uses the most recent transcript.
+- `scope_check.py`: validates scope/tests/red after the slice; never touches the user's tree (uses a temporary git worktree in `--red`).
 
 ```bash
 SKILL_DIR="$HOME/.agents/skills/hybrid-workflow"
 STATE="<scratch>/hybrid-queue.json"
-PLAN="<plano>.md"
+PLAN="<plan>.md"
 
 python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" init --max-worktrees 3 --from-plan "$PLAN"
 python3 "$SKILL_DIR/scripts/queue.py" --state "$STATE" start --id t1 --mode serial [--baseline <sha>]
@@ -85,24 +85,24 @@ python3 "$SKILL_DIR/scripts/scope_check.py" --repo <path> --baseline <sha> --fil
 python3 "$SKILL_DIR/scripts/token_audit.py" [<transcript_full.jsonl>] [--by-phase]
 ```
 
-## 5. Modo experimental `ef` (Executor-primeiro)
+## 5. Experimental `ef` Mode (Executor-First)
 
-- **Escopo:** apenas tarefa pequena (`low`), 1–3 arquivos e risco `low`. Em `medium`/`high` ou plano de fila, usar o modo `normal`.
-- **Registro:** anotar `modo: ef` ou `modo: normal` no fechamento (relatório/`.trail/`) para permitir a comparação da Fase 2.
-- **Fluxo `ef`:** o Planejador entrega ao Executor somente o objetivo curto + arquivos permitidos + `Accept` verificável e deixa o Executor explorar e implementar primeiro; o Planejador valida depois (`git diff`, `Accept`, `scope_check.py` em escopo/testes).
-- **Falha:** se a validação falhar, 1 retry guiado (apontar o erro concreto e a correção mínima). Se falhar de novo, devolver ao usuário — não insistir nem trocar para modo normal no meio da mesma tarefa.
-- **Modo `normal`:** Planejador planeja com detalhe (contratos/casos) e o Executor só executa o plano.
-- **Delegação de skills (`~/.agents/skills/<nome>/SKILL.md`):** em tarefa delegada (especialmente `ef`), quando uma skill disponível em `~/.agents/skills/<nome>/SKILL.md` se aplica, o Planejador não precisa lê-la: basta indicar o caminho no prompt do despacho e exigir que o Executor leia, siga a skill e rode seus scripts de verificação no `Accept`. Exemplo:
+- **Scope:** small task only (`low`), 1–3 files, and `low` risk. For `medium`/`high` or a queue plan, use `normal` mode.
+- **Record:** note `mode: ef` or `mode: normal` at closure (report/`.trail/`) to enable Phase 2 comparison.
+- **`ef` flow:** the Planner gives the Executor only the short objective + allowed files + verifiable `Accept` and lets the Executor explore and implement first; the Planner validates afterward (`git diff`, `Accept`, `scope_check.py` for scope/tests).
+- **Failure:** if validation fails, 1 guided retry (point out the concrete error and the minimal fix). If it fails again, return to the user — do not insist or switch to normal mode mid-task.
+- **`normal` mode:** Planner plans in detail (contracts/cases) and the Executor simply executes the plan.
+- **Skill delegation (`~/.agents/skills/<name>/SKILL.md`):** on a delegated task (especially `ef`), when a skill available at `~/.agents/skills/<name>/SKILL.md` applies, the Planner does not need to read it: just point to the path in the dispatch prompt and require the Executor to read it, follow the skill, and run its verification scripts in `Accept`. Example:
   ```text
-  Objetivo: <curto>. Files: <a, b>. Skill: leia e siga ~/.agents/skills/<nome>/SKILL.md.
-  Accept: <script de verificação da skill> && <check do projeto>
+  Objective: <short>. Files: <a, b>. Skill: read and follow ~/.agents/skills/<name>/SKILL.md.
+  Accept: <skill verification script> && <project check>
   ```
 
-## 6. Protocolo A/B da Fase 2 e Gates de decisão
+## 6. Phase 2 A/B Protocol and Decision Gates
 
-- **Objetivo:** comparar `modo: ef` vs `modo: normal` em tarefas pequenas `low` (mesmo tipo/tamanho) para decidir se `ef` vira padrão.
-- **Coleta:** para cada tarefa, registrar `modo`, sucesso na 1ª tentativa, nº de retries, `tokens reais` (`token_audit.py`), `Accept`/`scope_check.py` verdes e nº de devoluções ao usuário; mínimo de 5 tarefas por braço antes de decidir.
-- **Gate 1 — Segurança:** `ef` só é elegível se nenhuma tarefa `ef` falhar em `Accept`, escopo ou integridade de testes já na 1ª validação do Planejador.
-- **Gate 2 — Eficiência:** `ef` promove a padrão se sucesso na 1ª tentativa ≥ `normal` e o custo total (tokens + retries) for menor; empate mantém `ef` experimental.
-- **Gate 3 — Retrabalho:** se `ef` exigir mais de 1 retry ou mais devoluções ao usuário que `normal`, manter experimental; se piorar em 2 medições consecutivas, descartar `ef`.
-- **Decisão:** promover (`ef` padrão em `low`), manter experimental (mais dados) ou descartar; registrar a decisão e os números no `.trail/`.
+- **Objective:** compare `mode: ef` vs `mode: normal` on small `low` tasks (same type/size) to decide whether `ef` becomes the default.
+- **Collection:** for each task, record `mode`, first-attempt success, number of retries, `actual tokens` (`token_audit.py`), green `Accept`/`scope_check.py`, and number of returns to the user; at least 5 tasks per arm before deciding.
+- **Gate 1 — Safety:** `ef` is eligible only if no `ef` task fails `Accept`, scope, or test integrity on the Planner's 1st validation.
+- **Gate 2 — Efficiency:** `ef` is promoted to default if first-attempt success ≥ `normal` and total cost (tokens + retries) is lower; a tie keeps `ef` experimental.
+- **Gate 3 — Rework:** if `ef` requires more than 1 retry or more returns to the user than `normal`, keep it experimental; if it worsens in 2 consecutive measurements, discard `ef`.
+- **Decision:** promote (`ef` default on `low`), keep experimental (more data), or discard; record the decision and numbers in `.trail/`.

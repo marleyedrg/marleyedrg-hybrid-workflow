@@ -1,13 +1,13 @@
 # Hybrid Workflow — Core (v1.5+)
 
-- **Fila (`queue.py`):** `init --from-plan <plano>` → `start --id <id> [--baseline <sha>] [--retry]` → `show --id <id> --prompt [--plan <p>] [--constraint <t>] [--report <p>]` → `validating --id <id>` → `record --id <id> [--contract ...] [--deviation ...] [--none]` → `done --id <id> [--commit <sha>]` | `fail --id <id> --reason "..."` | `replan --id <id>`; `approve`, `status [--json]`, `compacted`, `add`.
-- **Spec (`Casos:`):** cada fatia declara `Casos:` (itens verificáveis) e `Accept` executável; `show --prompt` imprime Casos, `actual_contracts` das `Deps` e regras de teste/escopo.
-- **Testes e escopo:** só editar arquivos de `Files`; escrever teste para cada item de `Casos:`; em teste existente só adicionar linhas; sem skip/xfail; validar com `scope_check.py --repo <r> --baseline <sha> --files <a,b> [--ignore <g>] [--tests <g>] [--red "<cmd>"]` (`--red` em `medium`/`high`).
-- **Baseline e commit:** `start --baseline <sha>` exige árvore limpa (árvore suja/SHA inválido = código 2, sem stash); com baseline, `record` ou `--none` antes de `done`; `done --commit <sha>` grava o commit.
-- **Retry e rollback:** `start --retry` não exige árvore limpa; máx. 2 tentativas (3ª sai com código 2 → `replan`/revisão tNr2 ou devolver ao usuário); rollback `git reset --hard <baseline>` é impresso e executado só pelo Executor, nunca pelo Planejador.
-- **Escrita:** 100% Executor escreve código e testes e roda comandos mutadores; Planejador só lê, pesquisa, planeja e valida localmente.
-- **Outline (>150 linhas):** em qualquer arquivo >150 linhas, extrair assinaturas/símbolos e ler só as faixas necessárias.
-- **Compact:** após `done`, rodar `compacted` e pedir `/compact` quando `slices_since_compact >= 2` ou antes da próxima fatia `--risk high`.
-- **Risco:** `--risk high` no fluxo pequeno (1–3 arquivos) exige `ok` explícito do usuário antes do despacho; `medium`/`high` exige gate adversarial (GO/RESHAPE/KILL).
-- **Modo experimental `ef`:** Executor-primeiro em tarefa pequena `low`; registrar `modo: ef|normal`; se falhar, 1 retry guiado — falhou de novo, devolve ao usuário. Em tarefas delegadas (especialmente `ef`), quando uma skill em `~/.agents/skills/<nome>/SKILL.md` se aplica, o Planejador pode só indicar o caminho no prompt para o Executor ler, seguir e rodar seus scripts de verificação no `Accept`.
-- **Detalhes completos:** `skill/SKILL.md` (sob demanda).
+- **Queue (`queue.py`):** `init --from-plan <plan>` → `start --id <id> [--baseline <sha>] [--retry]` → `show --id <id> --prompt [--plan <p>] [--constraint <t>] [--report <p>]` → `validating --id <id>` → `record --id <id> [--contract ...] [--deviation ...] [--none]` → `done --id <id> [--commit <sha>]` | `fail --id <id> --reason "..."` | `replan --id <id>`; `approve`, `status [--json]`, `compacted`, `add`.
+- **Spec (`Cases:`):** each slice declares `Cases:` (verifiable items) and executable `Accept`; `show --prompt` prints Cases, `actual_contracts` from `Deps`, and test/scope rules.
+- **Tests and scope:** only edit files in `Files`; write a test for each item in `Cases:`; in an existing test add lines only; no skip/xfail; validate with `scope_check.py --repo <r> --baseline <sha> --files <a,b> [--ignore <g>] [--tests <g>] [--red "<cmd>"]` (`--red` on `medium`/`high`).
+- **Baseline and commit:** `start --baseline <sha>` requires a clean tree (dirty tree/invalid SHA = exit code 2, no stash); with a baseline, `record` or `--none` before `done`; `done --commit <sha>` records the commit.
+- **Retry and rollback:** `start --retry` does not require a clean tree; max. 2 attempts (3rd exits with code 2 → `replan`/revision tNr2 or return to the user); rollback `git reset --hard <baseline>` is printed and executed only by the Executor, never by the Planner.
+- **Writing:** 100% Executor writes code and tests and runs mutating commands; Planner only reads, researches, plans, and validates locally.
+- **Outline (>150 lines):** in any file >150 lines, extract signatures/symbols and read only the necessary ranges.
+- **Compact:** after `done`, run `compacted` and request `/compact` when `slices_since_compact >= 2` or before the next `--risk high` slice.
+- **Risk:** `--risk high` in the small flow (1–3 files) requires explicit user `ok` before dispatch; `medium`/`high` requires an adversarial gate (GO/RESHAPE/KILL).
+- **`ef` experimental mode:** Executor-first on a small `low` task; record `mode: ef|normal`; on failure, 1 guided retry — failed again, return to the user. On delegated tasks (especially `ef`), when a skill in `~/.agents/skills/<name>/SKILL.md` applies, the Planner may only point to the path in the prompt for the Executor to read, follow, and run its verification scripts in `Accept`.
+- **Full details:** `skill/SKILL.md` (on demand).
