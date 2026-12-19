@@ -1,55 +1,55 @@
 # Hybrid Workflow
 
-Workflow de duas IAs: um **Planejador** (somente leitura) e um **Executor**
-(qualquer CLI de código) coordenados por `herdr-dispatch` e uma fila em lote.
+Two-AI workflow: a **Planner** (read-only) and an **Executor**
+(any code CLI) coordinated by `herdr-dispatch` and a batch queue.
 
-## Requisitos
+## Requirements
 
 - `bash`, `python3`
-- `herdr` no `PATH` (divisão de panes)
-- Pelo menos um executor no `PATH`: `command-code` (deepseek), `claude`, `codex` ou `aider`
+- `herdr` on `PATH` (pane splitting)
+- At least one executor on `PATH`: `command-code` (deepseek), `claude`, `codex`, or `aider`
 
-## Instalação
+## Installation
 
 ```bash
-./install.sh --dry-run                 # prévia sem alterar nada
-./install.sh                           # planner gemini (padrão)
-./install.sh --planner claude          # ou codex, ou none
-./install.sh --worker claude           # define o executor padrão
+./install.sh --dry-run                 # preview without changing anything
+./install.sh                           # planner gemini (default)
+./install.sh --planner claude          # or codex, or none
+./install.sh --worker claude           # sets the default executor
 ```
 
-O instalador:
+The installer:
 
-- cria symlinks para a skill (`~/.agents/skills/hybrid-workflow`), para
-  `~/.local/bin/herdr-dispatch` e para o atalho legado `hybrid-queue`;
-- move qualquer arquivo ou diretório real para `<destino>.bak.<timestamp>`
-  antes de criar o symlink (nunca sobrescreve sem backup);
-- com `--planner gemini`, liga a regra global em `~/.gemini/config/GEMINI.md`
-  e atualiza apenas a chave `hybrid-queue-guard` em `~/.gemini/config/hooks.json`,
-  gravando o caminho absoluto já expandido e preservando as demais chaves;
-- com `--worker`, grava `HYBRID_WORKER=<perfil>` em
+- creates symlinks for the skill (`~/.agents/skills/hybrid-workflow`), for
+  `~/.local/bin/herdr-dispatch`, and for the legacy `hybrid-queue` shortcut;
+- moves any real file or directory to `<target>.bak.<timestamp>`
+  before creating the symlink (never overwrites without a backup);
+- with `--planner gemini`, links the global rule at `~/.gemini/config/GEMINI.md`
+  and updates only the `hybrid-queue-guard` key in `~/.gemini/config/hooks.json`,
+  writing the already-expanded absolute path and preserving the other keys;
+- with `--worker`, writes `HYBRID_WORKER=<profile>` to
   `~/.config/hybrid-workflow/env`.
 
-Tudo é idempotente: rodar de novo não duplica links nem backups.
+Everything is idempotent: running again does not duplicate links or backups.
 
-## Trocar Planejador ou Executor
+## Changing Planner or Executor
 
-Planejador: rode o instalador com outro `--planner` (ou `none` para remover).
+Planner: run the installer with another `--planner` (or `none` to remove it).
 
-Executor: rode `./install.sh --worker <perfil>` ou edite
+Executor: run `./install.sh --worker <profile>` or edit
 `~/.config/hybrid-workflow/env`:
 
 ```bash
 HYBRID_WORKER=codex
 ```
 
-Perfis disponíveis: `deepseek` (padrão), `claude`, `codex`, `aider` e custom
-via `HYBRID_WORKER_CMD`. O `--worker` da linha de comando sempre vence o env.
+Available profiles: `deepseek` (default), `claude`, `codex`, `aider`, and custom
+via `HYBRID_WORKER_CMD`. The `--worker` CLI flag always overrides the env.
 
-### Roteamento por risco
+### Risk routing
 
-`--risk <low|medium|high>` escolhe o executor por risco quando `--worker` não é
-passado. Configure os perfis em `~/.config/hybrid-workflow/env`:
+`--risk <low|medium|high>` picks the executor by risk when `--worker` is not
+passed. Configure the profiles in `~/.config/hybrid-workflow/env`:
 
 ```bash
 HYBRID_WORKER_LOW=deepseek
@@ -57,38 +57,38 @@ HYBRID_WORKER_MEDIUM=claude
 HYBRID_WORKER_HIGH=codex
 ```
 
-Precedência: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`.
+Precedence: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`.
 
-## Uso
+## Usage
 
 ```bash
 herdr-dispatch --wait --close <target_dir> "<prompt>"
 herdr-dispatch --wait --risk high --worker codex --timeout 900 --close <target_dir> "<prompt>"
 ```
 
-O `--close` é o uso padrão do `--wait`: fecha o pane ao concluir (omita apenas
-para inspecionar o pane aberto). A skill `hybrid-workflow` contém o runbook
-completo: despacho, fila em lote (`queue.py`), checkpoint `/compact` e auditoria
-de tokens (`skill/scripts/token_audit.py`). Consulte-a para tarefas com 4+
-arquivos ou 2+ módulos independentes.
+`--close` is the default usage of `--wait`: it closes the pane on completion
+(omit it only to inspect the open pane). The `hybrid-workflow` skill contains the
+complete runbook: dispatch, batch queue (`queue.py`), `/compact` checkpoint, and
+token audit (`skill/scripts/token_audit.py`). Consult it for tasks with 4+
+files or 2+ independent modules.
 
-## Estrutura
+## Structure
 
 ```text
-bin/herdr-dispatch        despacho multi-IA via pane do herdr
-rules/global-rule.md      regra global do Planejador (GEMINI.md/CLAUDE.md/AGENTS.md)
-skill/SKILL.md            runbook único do workflow
-skill/scripts/queue.py    fila em lote e travas de estado
-skill/scripts/hook_guard.py  hook de ciclo de vida da fila
-skill/scripts/token_audit.py auditoria somente-leitura de tokens do transcript
-install.sh                instalador portátil e idempotente
+bin/herdr-dispatch        multi-AI dispatch via herdr pane
+rules/global-rule.md      Planner global rule (GEMINI.md/CLAUDE.md/AGENTS.md)
+skill/SKILL.md            single workflow runbook
+skill/scripts/queue.py    batch queue and state locks
+skill/scripts/hook_guard.py  queue lifecycle hook
+skill/scripts/token_audit.py read-only transcript token audit
+install.sh                portable, idempotent installer
 ```
 
-## Desinstalar
+## Uninstall
 
 ```bash
 ./install.sh --uninstall
 ```
 
-Remove apenas symlinks que apontam para este repositório. Backups `.bak.*` e as
-chaves de `hooks.json` são preservados.
+Removes only symlinks pointing to this repository. `.bak.*` backups and
+`hooks.json` keys are preserved.
