@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Auditoria somente-leitura de tokens em transcripts do Antigravity CLI."""
+"""Read-only token audit of Antigravity CLI transcripts."""
 import argparse
 import glob
 import json
@@ -17,7 +17,9 @@ VALIDATION_MARKERS = (
     "mypy", "ruff", "flake8", "eslint", "token_audit.py",
 )
 TEXT_SLICE_MARKERS = SLICE_MARKERS + ("slice t", "fatia t", "despacho", "executor")
-TEXT_VALIDATION_MARKERS = VALIDATION_MARKERS + ("validação", "validacao", "revisão", "revisao")
+TEXT_VALIDATION_MARKERS = VALIDATION_MARKERS + (
+    "valida\u00e7\u00e3o", "validacao", "revis\u00e3o", "revisao",
+)
 CMD_PREFIX = r"(?:^|[;&|]\s*)(?:env\s+)?(?:[A-Za-z_][\w.-]*=\S+\s+)*"
 DISPATCH_RE = re.compile(CMD_PREFIX + r"(?:\S*/)?herdr-dispatch\b", re.MULTILINE)
 QUEUE_RE = re.compile(
@@ -40,7 +42,7 @@ def latest_transcript():
     pat = os.path.join(BRAIN, "*", ".system_generated", "logs", "transcript_full.jsonl")
     files = glob.glob(pat)
     if not files:
-        sys.exit(f"Nenhum transcript encontrado em {BRAIN}")
+        sys.exit(f"No transcript found in {BRAIN}")
     return max(files, key=os.path.getmtime)
 
 
@@ -378,10 +380,10 @@ def print_by_phase(evs, cats, weights, accepted):
     phases = classify_by_phase(evs)
     total_weighted = sum(weighted_cost(ev, weights) for ev in evs)
 
-    print("\n== Pesos usados ==")
+    print("\n== Weights used ==")
     print(
         f"input={weights['input']:g}, cache_read={weights['cache_read']:g}, "
-        f"output={weights['output']:g} (substitua pelos preços do provedor)"
+        f"output={weights['output']:g} (replace with provider prices)"
     )
 
     grid = {}
@@ -390,8 +392,8 @@ def print_by_phase(evs, cats, weights, accepted):
         rec[0] += weighted_cost(ev, weights)
         rec[1] += 1
 
-    print("\n== Breakdown por fase x categoria ==")
-    print(f"{'fase':<14} {'categoria':<18} {'custo_ponderado':>16} {'percentual':>11}")
+    print("\n== Breakdown by phase x category ==")
+    print(f"{'phase':<14} {'category':<18} {'weighted_cost':>16} {'percent':>11}")
     items = sorted(
         grid.items(), key=lambda item: (by_phase_order(item[0][0]), -item[1][0])
     )
@@ -401,53 +403,53 @@ def print_by_phase(evs, cats, weights, accepted):
             continue
         pct = (cost / total_weighted * 100.0) if total_weighted else 0.0
         print(f"{ph:<14} {cat:<18} {cost:>16,.1f} {pct:>10.1f}%")
-    print(f"Total ponderado: {total_weighted:,.1f}")
+    print(f"Weighted total: {total_weighted:,.1f}")
 
     large_reads = count_large_reads(evs)
     full_diffs = count_full_git_diffs(evs)
     attempts, n_done = scan_queue_usage(evs)
     attempts_str = (
         ", ".join(f"{sid}={n}" for sid, n in sorted(attempts.items()))
-        if attempts else "nenhuma"
+        if attempts else "none"
     )
     divisor = max(n_done, accepted or 1)
     cost_per_accepted = total_weighted / divisor
-    print("\n== Indicadores extras ==")
-    print(f"Leituras de arquivo inteiro com >150 linhas: {large_reads}")
-    print(f"git diff sem --stat lidos: {full_diffs}")
-    print(f"Tentativas por fatia: {attempts_str}")
+    print("\n== Extra indicators ==")
+    print(f"Full file reads with >150 lines: {large_reads}")
+    print(f"git diff without --stat reads: {full_diffs}")
+    print(f"Attempts per slice: {attempts_str}")
     print(f"n_done: {n_done} | accepted: {accepted if accepted is not None else '-'}")
-    print(f"custo_por_aceito: {cost_per_accepted:,.1f}")
+    print(f"cost_per_accepted: {cost_per_accepted:,.1f}")
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Auditoria somente-leitura de tokens em transcripts do Antigravity CLI."
+        description="Read-only token audit of Antigravity CLI transcripts."
     )
     parser.add_argument("transcript", nargs="?", help="transcript_full.jsonl")
     parser.add_argument(
         "--weight-input", "--w-input", dest="w_input", type=float, default=None,
-        help="Peso de input tokens (padrão 1.0).",
+        help="Input token weight (default 1.0).",
     )
     parser.add_argument(
         "--weight-cache-read", "--w-cache", dest="w_cache", type=float, default=None,
-        help="Peso de cache_read tokens (padrão 0.1).",
+        help="cache_read token weight (default 0.1).",
     )
     parser.add_argument(
         "--weight-output", "--w-output", dest="w_output", type=float, default=None,
-        help="Peso de output tokens (padrão 4.0 sem --by-phase, 5.0 com --by-phase).",
+        help="Output token weight (default 4.0 without --by-phase, 5.0 with --by-phase).",
     )
     parser.add_argument(
         "--by-phase", action="store_true",
-        help="Relatório por fase x categoria com custo ponderado e indicadores extras.",
+        help="Report by phase x category with weighted cost and extra indicators.",
     )
     parser.add_argument(
         "--accepted", type=int, default=None,
-        help="Número de itens aceitos para custo_por_aceito (opcional).",
+        help="Number of accepted items for cost_per_accepted (optional).",
     )
     parser.add_argument(
         "--since-last-compact", action="store_true",
-        help="Considera apenas eventos a partir do último CHECKPOINT.",
+        help="Consider only events from the last CHECKPOINT onward.",
     )
     args = parser.parse_args(argv)
     default_output = 5.0 if args.by_phase else 4.0
@@ -498,8 +500,8 @@ def main():
                    if ev.get("type") in ("PLANNER_RESPONSE", "CHECKPOINT"))
             for k in ("input_tokens", "cache_read_tokens", "output_tokens")}
     print(f"Transcript: {path}")
-    print(f"Eventos: {n} | Estimativa direta: ~{sum(toks):,} tokens (chars//4)")
-    print("Tokens reais (apenas Planejador; PLANNER_RESPONSE+CHECKPOINT): "
+    print(f"Events: {n} | Direct estimate: ~{sum(toks):,} tokens (chars//4)")
+    print("Real tokens (Planner only; PLANNER_RESPONSE+CHECKPOINT): "
           f"input={real['input_tokens']:,} cache_read={real['cache_read_tokens']:,} "
           f"output={real['output_tokens']:,}")
 
@@ -508,8 +510,8 @@ def main():
         rec = by.setdefault(cat, [0, 0])
         rec[0] += tok
         rec[1] += 1
-    print("\n== Breakdown por categoria ==")
-    print(f"{'categoria':<18} {'~tokens':>10} {'eventos':>8} {'~KB':>8}")
+    print("\n== Breakdown by category ==")
+    print(f"{'category':<18} {'~tokens':>10} {'events':>8} {'~KB':>8}")
     for cat, (tok, cnt) in sorted(by.items(), key=lambda x: -x[1][0]):
         print(f"{cat:<18} {tok:>10,} {cnt:>8} {tok * 4 / 1024:>8.1f}")
 
@@ -522,34 +524,34 @@ def main():
             rec[0] += tok
             rec[1] += 1
             rec[2] += weighted_cost(ev, args.weights)
-        print("\n== Breakdown por fase ==")
-        print(f"{'fase':<12} {'~tokens':>10} {'eventos':>8} {'custo_rel':>12}")
+        print("\n== Breakdown by phase ==")
+        print(f"{'phase':<12} {'~tokens':>10} {'events':>8} {'rel_cost':>12}")
         for ph in PHASES:
             tok, cnt, cost = fby[ph]
             print(f"{ph:<12} {tok:>10,} {cnt:>8} {cost:>12,.1f}")
 
-    print("\n== Top 10 eventos (tokens diretos) ==")
+    print("\n== Top 10 events (direct tokens) ==")
     for r, i in enumerate(sorted(range(n), key=lambda i: -toks[i])[:10], 1):
         print(f"{r:>2}. step={evs[i].get('step_index', i)} [{cats[i]}] "
               f"~{toks[i]:,} tok | {preview(texts[i])}")
 
-    print("\n== Top 5 vilões acumulados (tokens x turnos restantes) ==")
+    print("\n== Top 5 accumulated offenders (tokens x remaining turns) ==")
     for r, i in enumerate(sorted(range(n), key=lambda i: -acc[i])[:5], 1):
         print(f"{r:>2}. step={evs[i].get('step_index', i)} [{cats[i]}] "
-              f"impacto={acc[i]:,} (~{toks[i]:,} x {rem[i]} turnos) | {preview(texts[i])}")
+              f"impact={acc[i]:,} (~{toks[i]:,} x {rem[i]} turns) | {preview(texts[i])}")
 
-    print("\n== Recomendações ==")
+    print("\n== Recommendations ==")
     tips = []
     last_seg = sum(toks[i] for i in segs[-1]) if segs else 0
     if last_seg > 25000:
-        tips.append(f"Contexto atual ~{last_seg:,} tok sem novo /compact (>25k); rode /compact.")
+        tips.append(f"Current context ~{last_seg:,} tok without a new /compact (>25k); run /compact.")
     big = [(i, len(texts[i].splitlines())) for i in range(n)
            if cats[i] == "read_file" and len(texts[i].splitlines()) > 300]
     for i, lines in sorted(big, key=lambda x: -toks[x[0]])[:3]:
-        tips.append(f"Leitura grande: step={evs[i].get('step_index', i)} ~{toks[i]:,} tok "
-                    f"({lines} linhas) | {preview(texts[i], 50)}")
+        tips.append(f"Large read: step={evs[i].get('step_index', i)} ~{toks[i]:,} tok "
+                    f"({lines} lines) | {preview(texts[i], 50)}")
     if not tips:
-        tips.append("Nenhum alerta: contexto sob controle.")
+        tips.append("No alerts: context under control.")
     for tip in tips:
         print(f"- {tip}")
 

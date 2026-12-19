@@ -99,7 +99,7 @@ def phase_rows(stdout):
     rows = {}
     in_table = False
     for line in stdout.splitlines():
-        if line.startswith("== Breakdown por fase =="):
+        if line.startswith("== Breakdown by phase =="):
             in_table = True
             continue
         if in_table and line.startswith("=="):
@@ -135,12 +135,12 @@ class TokenAuditTests(unittest.TestCase):
         result = self.run_audit(str(self.transcript))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"Transcript: {self.transcript}", result.stdout)
-        self.assertIn("Tokens reais", result.stdout)
-        self.assertIn("== Breakdown por categoria ==", result.stdout)
-        self.assertIn("== Breakdown por fase ==", result.stdout)
-        self.assertIn("== Top 10 eventos (tokens diretos) ==", result.stdout)
-        self.assertIn("== Top 5 vilões acumulados", result.stdout)
-        self.assertIn("== Recomendações ==", result.stdout)
+        self.assertIn("Real tokens", result.stdout)
+        self.assertIn("== Breakdown by category ==", result.stdout)
+        self.assertIn("== Breakdown by phase ==", result.stdout)
+        self.assertIn("== Top 10 events (direct tokens) ==", result.stdout)
+        self.assertIn("== Top 5 accumulated offenders", result.stdout)
+        self.assertIn("== Recommendations ==", result.stdout)
 
     def test_phase_classification_counts_and_default_weighted_cost(self):
         result = self.run_audit(str(self.transcript))
@@ -450,12 +450,12 @@ def by_phase_rows(stdout):
     rows = []
     in_table = False
     for line in stdout.splitlines():
-        if line.startswith("== Breakdown por fase x categoria =="):
+        if line.startswith("== Breakdown by phase x category =="):
             in_table = True
             continue
-        if in_table and line.startswith("Total ponderado:"):
+        if in_table and line.startswith("Weighted total:"):
             break
-        if not in_table or line.startswith(("fase", "fase")):
+        if not in_table or line.startswith(("phase", "phase")):
             continue
         parts = line.split()
         if len(parts) >= 4 and parts[3].endswith("%"):
@@ -491,7 +491,7 @@ def indicator_value(stdout, label):
     for line in stdout.splitlines():
         if line.startswith(prefix):
             return line.split(":", 1)[1].strip()
-    raise AssertionError(f"Linha '{label}:' não encontrada em:\n{stdout}")
+    raise AssertionError(f"Line '{label}:' not found in:\n{stdout}")
 
 
 class TokenAuditByPhaseTests(unittest.TestCase):
@@ -545,10 +545,10 @@ class TokenAuditByPhaseTests(unittest.TestCase):
     def test_default_weights_warning_and_weighted_total(self):
         result = self.run_audit(str(self.large), "--by-phase")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("substitua pelos preços do provedor", result.stdout)
+        self.assertIn("replace with provider prices", result.stdout)
         self.assertIn("input=1, cache_read=0.1, output=5", result.stdout)
         expected = expected_weighted(make_large_transcript(), 1.0, 0.1, 5.0)
-        self.assertIn(f"Total ponderado: {expected:,.1f}", result.stdout)
+        self.assertIn(f"Weighted total: {expected:,.1f}", result.stdout)
         for row in by_phase_rows(result.stdout):
             self.assertAlmostEqual(
                 row["pct"],
@@ -567,7 +567,7 @@ class TokenAuditByPhaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("input=2, cache_read=0.5, output=10", result.stdout)
         expected = expected_weighted(make_large_transcript(), 2.0, 0.5, 10.0)
-        self.assertIn(f"Total ponderado: {expected:,.1f}", result.stdout)
+        self.assertIn(f"Weighted total: {expected:,.1f}", result.stdout)
         costs = phase_costs(result.stdout)
         self.assertAlmostEqual(
             costs["slice:t1"],
@@ -579,15 +579,15 @@ class TokenAuditByPhaseTests(unittest.TestCase):
         result = self.run_audit(str(self.large), "--by-phase")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            indicator_value(result.stdout, "Leituras de arquivo inteiro com >150 linhas"),
+            indicator_value(result.stdout, "Full file reads with >150 lines"),
             "2",
         )
         self.assertEqual(
-            indicator_value(result.stdout, "git diff sem --stat lidos"),
+            indicator_value(result.stdout, "git diff without --stat reads"),
             "1",
         )
         self.assertEqual(
-            indicator_value(result.stdout, "Tentativas por fatia"),
+            indicator_value(result.stdout, "Attempts per slice"),
             "t1=1, t2=2",
         )
         self.assertEqual(indicator_value(result.stdout, "n_done"), "2 | accepted: -")
@@ -597,19 +597,19 @@ class TokenAuditByPhaseTests(unittest.TestCase):
         by_done = self.run_audit(str(self.large), "--by-phase")
         self.assertEqual(by_done.returncode, 0, by_done.stderr)
         self.assertIn(
-            f"custo_por_aceito: {total / 2:,.1f}",
+            f"cost_per_accepted: {total / 2:,.1f}",
             by_done.stdout,
         )
         with_flag = self.run_audit(str(self.large), "--by-phase", "--accepted", "5")
         self.assertEqual(with_flag.returncode, 0, with_flag.stderr)
-        self.assertIn(f"custo_por_aceito: {total / 5:,.1f}", with_flag.stdout)
+        self.assertIn(f"cost_per_accepted: {total / 5:,.1f}", with_flag.stdout)
         small_total = expected_weighted(make_small_transcript(), 1.0, 0.1, 5.0)
         small_accepted = self.run_audit(
             str(self.small), "--by-phase", "--accepted", "4"
         )
         self.assertEqual(small_accepted.returncode, 0, small_accepted.stderr)
         self.assertIn(
-            f"custo_por_aceito: {small_total / 4:,.1f}",
+            f"cost_per_accepted: {small_total / 4:,.1f}",
             small_accepted.stdout,
         )
 
@@ -693,7 +693,7 @@ class TokenAuditStressFixTests(unittest.TestCase):
         result = self.run_audit(str(path), "--by-phase")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            indicator_value(result.stdout, "Tentativas por fatia"), "s1=1"
+            indicator_value(result.stdout, "Attempts per slice"), "s1=1"
         )
         self.assertEqual(
             indicator_value(result.stdout, "n_done"), "1 | accepted: -"
@@ -706,12 +706,12 @@ class TokenAuditStressFixTests(unittest.TestCase):
         in_table = False
         table_lines = []
         for line in result.stdout.splitlines():
-            if line.startswith("== Breakdown por fase x categoria =="):
+            if line.startswith("== Breakdown by phase x category =="):
                 in_table = True
                 continue
-            if in_table and line.startswith("Total ponderado:"):
+            if in_table and line.startswith("Weighted total:"):
                 break
-            if in_table and line.startswith(("fase", "fase")):
+            if in_table and line.startswith(("phase", "phase")):
                 continue
             if in_table:
                 table_lines.append(line)
@@ -749,8 +749,8 @@ class TokenAuditStressFixTests(unittest.TestCase):
             str(path), "--by-phase", "--w-cache", "0", "--w-output", "0"
         )
         self.assertEqual(full.returncode, 0, full.stderr)
-        self.assertIn("Total ponderado: 1,110.0", full.stdout)
-        self.assertIn("Eventos: 5", full.stdout)
+        self.assertIn("Weighted total: 1,110.0", full.stdout)
+        self.assertIn("Events: 5", full.stdout)
         filtered = self.run_audit(
             str(path),
             "--by-phase",
@@ -759,8 +759,8 @@ class TokenAuditStressFixTests(unittest.TestCase):
             "--w-output", "0",
         )
         self.assertEqual(filtered.returncode, 0, filtered.stderr)
-        self.assertIn("Total ponderado: 110.0", filtered.stdout)
-        self.assertIn("Eventos: 3", filtered.stdout)
+        self.assertIn("Weighted total: 110.0", filtered.stdout)
+        self.assertIn("Events: 3", filtered.stdout)
 
         no_checkpoint = self.write_transcript(
             "no_compact.jsonl", make_small_transcript()
@@ -773,7 +773,7 @@ class TokenAuditStressFixTests(unittest.TestCase):
             "--w-output", "0",
         )
         self.assertEqual(no_cp.returncode, 0, no_cp.stderr)
-        self.assertIn("Eventos: 7", no_cp.stdout)
+        self.assertIn("Events: 7", no_cp.stdout)
 
 
 if __name__ == "__main__":
