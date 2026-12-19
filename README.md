@@ -78,10 +78,13 @@ files or 2+ independent modules.
 bin/herdr-dispatch        multi-AI dispatch via herdr pane
 rules/global-rule.md      Planner global rule (GEMINI.md/CLAUDE.md/AGENTS.md)
 skill/SKILL.md            single workflow runbook
+skill/SKILL.core.md       compact core workflow rules
 skill/scripts/queue.py    batch queue and state locks
 skill/scripts/hook_guard.py  queue lifecycle hook
+skill/scripts/scope_check.py scope, test, and red check for slices
 skill/scripts/token_audit.py read-only transcript token audit
 install.sh                portable, idempotent installer
+tests/                    unit test suite
 ```
 
 ## Uninstall
