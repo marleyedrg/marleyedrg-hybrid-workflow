@@ -6,6 +6,7 @@ Two-AI workflow: a **Planner** (read-only) and an **Executor**
 ## Requirements
 
 - `bash`, `python3`
+- Google Antigravity CLI (agy, default Planner): https://antigravity.google
 - [`herdr`](https://herdr.dev) ([GitHub](https://github.com/herdrdev/herdr)) on `PATH` (pane splitting)
 - At least one executor on `PATH`:
   [`command-code`](https://commandcode.ai) ([GitHub](https://github.com/CommandCodeAI/command-code)) (deepseek),
