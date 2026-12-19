@@ -104,6 +104,29 @@ Run `./install.sh --planner <gemini|claude|codex|none>` to swap the Planner, or 
 
 Available profiles: `deepseek` (default), `claude`, `codex`, `aider`, or anything custom via `HYBRID_WORKER_CMD`. Passing `--worker` on the command line always wins over the env file.
 
+### Worker / Configuration defaults (`command-code`)
+
+For the Command Code (`command-code`) provider via the default `deepseek` worker profile, the Executor model/effort defaults depend on `--mode`:
+
+| Mode | Model | Effort |
+| --- | --- | --- |
+| `--mode ef` (Executor-First) | `meta/muse-ember-1.1` | `--effort low` |
+| `--mode normal` (default / `no-ef`) | `deepseek/deepseek-v4.1-flash` | `--effort off` |
+
+To change these defaults in the repository:
+
+- `bin/herdr-dispatch` — default model/effort resolution for `--mode ef` and `--mode normal`.
+- `rules/global-rule.md`, `skill/SKILL.core.md`, `skill/SKILL.md` — Planner dispatch instructions.
+
+To override locally without editing the repo, set these in `~/.config/hybrid-workflow/env`:
+
+```bash
+HYBRID_EF_MODEL=meta/muse-ember-1.1
+HYBRID_EF_EFFORT=low
+HYBRID_NORMAL_MODEL=deepseek/deepseek-v4.1-flash
+HYBRID_NORMAL_EFFORT=off
+```
+
 ## Usage
 
 ```bash
