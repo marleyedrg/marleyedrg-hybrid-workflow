@@ -6,9 +6,13 @@ Two-AI workflow: a **Planner** (read-only) and an **Executor**
 ## Requirements
 
 - `bash`, `python3`
-- `herdr` on `PATH` (pane splitting)
-- At least one executor on `PATH`: `command-code` (deepseek), `claude`, `codex`, or `aider`
-- Optional: `trail` / `.trail/` for ADR-style project memory
+- [`herdr`](https://herdr.dev) ([GitHub](https://github.com/herdrdev/herdr)) on `PATH` (pane splitting)
+- At least one executor on `PATH`:
+  [`command-code`](https://commandcode.ai) ([GitHub](https://github.com/CommandCodeAI/command-code)) (deepseek),
+  [`claude`](https://github.com/anthropics/claude-code),
+  [`codex`](https://github.com/openai/codex), or
+  [`aider`](https://aider.chat) ([GitHub](https://github.com/Aider-AI/aider))
+- Optional: [trail](https://trailhq.com) ([GitHub](https://github.com/trailhq/Trail-Code)) / `.trail/` for ADR-style project memory
 
 ## Installation
 
@@ -77,6 +81,8 @@ files or 2+ independent modules.
 
 The Planner checks `<repo_root>/.trail/` before planning and updates it only at
 closure. This is optional per repository; the workflow scripts do not require it.
+See [trail](https://trailhq.com) ([GitHub](https://github.com/trailhq/Trail-Code))
+for the tool that manages `.trail/`.
 
 ## Structure
 
