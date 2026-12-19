@@ -36,6 +36,10 @@ elif sub == "split":
     print(json.dumps({"result": {"pane": {"pane_id": "__PANE_ID__"}}}))
 elif sub == "send-text":
     cmd = args[3] if len(args) > 3 else ""
+    cmd_path = os.environ.get("FAKE_HERDR_CMD_FILE")
+    if cmd_path:
+        with open(cmd_path, "w", encoding="utf-8") as fh:
+            fh.write(cmd + "\\n")
     log("send-text")
     match = re.search(r"HERDR_DONE_FILE=(\\S+)", cmd)
     if match:
@@ -69,6 +73,7 @@ class DispatchWaitSummaryTests(unittest.TestCase):
         fake.write_text(FAKE_HERDR, encoding="utf-8")
         fake.chmod(0o755)
         self.log = self.tmp / "herdr.log"
+        self.cmd_file = self.tmp / "cmd.txt"
         self.pane_out = self.tmp / "pane.txt"
         self.work = self.tmp / "work"
         self.work.mkdir()
@@ -76,15 +81,26 @@ class DispatchWaitSummaryTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_dispatch(self, pane_text="", read_fail=False):
+    def run_dispatch(self, pane_text="", read_fail=False, extra_args=None, extra_env=None):
         env = dict(os.environ)
         env["PATH"] = str(self.bin_dir) + os.pathsep + env.get("PATH", "")
         env["HOME"] = str(self.tmp)
         env["FAKE_HERDR_LOG"] = str(self.log)
+        env["FAKE_HERDR_CMD_FILE"] = str(self.cmd_file)
         env["FAKE_HERDR_READ_OUTPUT"] = str(self.pane_out)
         env.pop("HYBRID_WORKER", None)
         env.pop("HYBRID_WORKER_CMD", None)
+        env.pop("HYBRID_EF_MODEL", None)
+        env.pop("HYBRID_EF_EFFORT", None)
+        env.pop("HYBRID_NORMAL_MODEL", None)
+        env.pop("HYBRID_NORMAL_EFFORT", None)
+        env.pop("HYBRID_WORKER_LOW", None)
+        env.pop("HYBRID_WORKER_MEDIUM", None)
+        env.pop("HYBRID_WORKER_HIGH", None)
         env.pop("DELEGATE_ACTIVE", None)
+        if extra_env:
+            env.update(extra_env)
+        self.cmd_file.unlink(missing_ok=True)
         if read_fail:
             env["FAKE_HERDR_READ_FAIL"] = "1"
         else:
@@ -98,6 +114,7 @@ class DispatchWaitSummaryTests(unittest.TestCase):
                 "--close",
                 "--timeout",
                 "20",
+                *(extra_args or []),
                 str(self.work),
                 "Execute Slice t1",
             ],
@@ -153,6 +170,80 @@ class DispatchWaitSummaryTests(unittest.TestCase):
         log = self.log.read_text(encoding="utf-8")
         self.assertIn("read", log)
         self.assertIn("close", log)
+
+
+class ModeTests(DispatchWaitSummaryTests):
+    def sent_cmd(self):
+        return self.cmd_file.read_text(encoding="utf-8")
+
+    def test_default_mode_is_normal(self):
+        result = self.run_dispatch("REPORT\nstatus: ok\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "command-code --yolo --model deepseek/deepseek-v4.1-flash --effort off",
+            self.sent_cmd(),
+        )
+
+    def test_mode_normal(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n", extra_args=["--mode", "normal"]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "command-code --yolo --model deepseek/deepseek-v4.1-flash --effort off",
+            self.sent_cmd(),
+        )
+
+    def test_mode_ef(self):
+        result = self.run_dispatch("REPORT\nstatus: ok\n", extra_args=["--mode", "ef"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "command-code --yolo --model meta/muse-ember-1.1 --effort low",
+            self.sent_cmd(),
+        )
+
+    def test_invalid_mode_exits_1_with_stderr(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n", extra_args=["--mode", "bogus"]
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid mode", result.stderr)
+
+    def test_env_overrides(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n",
+            extra_args=["--mode", "ef"],
+            extra_env={
+                "HYBRID_EF_MODEL": "custom/ef-model",
+                "HYBRID_EF_EFFORT": "high",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--model custom/ef-model", self.sent_cmd())
+        self.assertIn("--effort high", self.sent_cmd())
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n",
+            extra_args=["--mode", "normal"],
+            extra_env={
+                "HYBRID_NORMAL_MODEL": "custom/normal-model",
+                "HYBRID_NORMAL_EFFORT": "medium",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--model custom/normal-model", self.sent_cmd())
+        self.assertIn("--effort medium", self.sent_cmd())
+
+    def test_empty_env_override_omits_effort(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n",
+            extra_args=["--mode", "normal"],
+            extra_env={"HYBRID_NORMAL_EFFORT": ""},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cmd = self.sent_cmd()
+        self.assertIn("--model deepseek/deepseek-v4.1-flash", cmd)
+        self.assertNotIn("--effort", cmd)
+        self.assertNotIn("''", cmd)
 
 
 if __name__ == "__main__":

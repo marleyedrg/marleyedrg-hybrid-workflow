@@ -20,6 +20,7 @@ usage() {
   echo "      --direction <dir>  Pane split direction: right (default) or down"
   echo "      --worker <profile> Worker: deepseek (default), claude, codex, aider, custom"
   echo "      --risk <level>     Risk level: low, medium, high (selects HYBRID_WORKER_LOW/MEDIUM/HIGH)"
+  echo "      --mode <ef|normal> Executor mode for deepseek/command-code profile: ef or normal (default: normal)"
   echo ""
   echo "Environment:"
   echo "  HYBRID_WORKER      Default worker profile (overridden by --worker)"
@@ -27,6 +28,10 @@ usage() {
   echo "  HYBRID_WORKER_MEDIUM Default worker profile for --risk medium"
   echo "  HYBRID_WORKER_HIGH Default worker profile for --risk high"
   echo "  HYBRID_WORKER_CMD  Custom command for --worker custom (prompt as last argument)"
+  echo "  HYBRID_EF_MODEL    Model for --mode ef (default: meta/muse-ember-1.1)"
+  echo "  HYBRID_EF_EFFORT   Effort for --mode ef (default: low; empty omits --effort)"
+  echo "  HYBRID_NORMAL_MODEL Model for --mode normal (default: deepseek/deepseek-v4.1-flash)"
+  echo "  HYBRID_NORMAL_EFFORT Effort for --mode normal (default: off; empty omits --effort)"
   echo "  ~/.config/hybrid-workflow/env is sourced if present"
 }
 
@@ -36,6 +41,7 @@ timeout=300
 direction_flag=""
 worker_flag=""
 risk_flag=""
+mode_flag="normal"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -110,6 +116,23 @@ while [ "$#" -gt 0 ]; do
         low | medium | high) ;;
         *)
           echo "herdr-dispatch: invalid risk '$risk_flag' (expected low, medium or high)" >&2
+          usage >&2
+          exit 1
+          ;;
+      esac
+      ;;
+    --mode)
+      if [ "$#" -lt 2 ]; then
+        echo "herdr-dispatch: --mode requires an argument" >&2
+        usage >&2
+        exit 1
+      fi
+      mode_flag=$2
+      shift 2
+      case "$mode_flag" in
+        ef | normal) ;;
+        *)
+          echo "herdr-dispatch: invalid mode '$mode_flag' (expected ef or normal)" >&2
           usage >&2
           exit 1
           ;;
@@ -191,6 +214,14 @@ case "$worker" in
     ;;
 esac
 
+if [ "$mode_flag" = "ef" ]; then
+  model=${HYBRID_EF_MODEL-meta/muse-ember-1.1}
+  effort=${HYBRID_EF_EFFORT-low}
+else
+  model=${HYBRID_NORMAL_MODEL-deepseek/deepseek-v4.1-flash}
+  effort=${HYBRID_NORMAL_EFFORT-off}
+fi
+
 tmpfile=""
 if [ "$wait_flag" -eq 1 ]; then
   tmpfile=$(mktemp /tmp/herdr-done-XXXXXX)
@@ -223,11 +254,17 @@ print(pane_id)
 
 cmd=$(python3 -c '
 import shlex, sys
-profile, target_dir, prompt, tmpfile, custom_cmd = sys.argv[1:6]
+profile, target_dir, prompt, tmpfile, custom_cmd, model, effort = sys.argv[1:8]
 q = shlex.quote
 
 if profile == "deepseek":
-    worker_cmd = "command-code --yolo %s" % q(prompt)
+    parts = ["command-code", "--yolo"]
+    if model:
+        parts += ["--model", q(model)]
+    if effort:
+        parts += ["--effort", q(effort)]
+    parts.append(q(prompt))
+    worker_cmd = " ".join(parts)
     if tmpfile:
         worker_cmd = "HERDR_DONE_FILE=%s %s" % (q(tmpfile), worker_cmd)
 elif profile == "claude":
@@ -244,7 +281,7 @@ if tmpfile:
     done = q(tmpfile)
     line = "%s; [ -s %s ] || date +%%s.%%N > %s" % (line, done, done)
 print(line)
-' "$worker" "$target_dir" "$prompt" "$tmpfile" "${HYBRID_WORKER_CMD:-}")
+' "$worker" "$target_dir" "$prompt" "$tmpfile" "${HYBRID_WORKER_CMD:-}" "$model" "$effort")
 
 herdr pane send-text "$new_pane" "$cmd" >&2
 herdr pane send-keys "$new_pane" enter >&2

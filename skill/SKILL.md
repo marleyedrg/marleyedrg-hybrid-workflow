@@ -14,9 +14,10 @@ Single source of truth for Planner + Executor (any AI).
 
 ## 1. Dispatch (`herdr-dispatch --wait --close`)
 
-Syntax: `herdr-dispatch --wait --close [--worker <profile>] [--risk <low|medium|high>] [--timeout <sec>] <target_dir> "<prompt>"`
+Syntax: `herdr-dispatch --wait --close [--worker <profile>] [--mode <ef|normal>] [--risk <low|medium|high>] [--timeout <sec>] <target_dir> "<prompt>"`
 
 - `--worker`: `deepseek` (default), `claude`, `codex`, `aider`, or custom (`HYBRID_WORKER_CMD`); user default in `~/.config/hybrid-workflow/env`.
+- `--mode <ef|normal>`: Executor mode for the `deepseek`/`command-code` profile; `ef` → model `meta/muse-ember-1.1`, effort `low`; `normal` (default) → model `deepseek/deepseek-v4.1-flash`, effort `off`. Env overrides: `HYBRID_EF_MODEL` / `HYBRID_EF_EFFORT` and `HYBRID_NORMAL_MODEL` / `HYBRID_NORMAL_EFFORT` (empty effort omits `--effort`).
 - `--risk <low|medium|high>`: picks the worker via `HYBRID_WORKER_LOW/MEDIUM/HIGH` when `--worker` is not passed (precedence: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`).
 - `--timeout <sec>`: wait cap (default 300s); only on heavy slices.
 - `--close`: mandatory by default to close the pane on completion (omit only if you need to inspect the open pane).
@@ -94,7 +95,8 @@ python3 "$SKILL_DIR/scripts/token_audit.py" [<transcript_full.jsonl>] [--by-phas
   3. **Clear intent:** no design ambiguity that requires the Planner to read code before deciding what to change.
 - **Always stays `normal` (Planner-first) when ANY is true:** any bug fix or logic/behavior change (unless the user explicitly types `ef`); risk is `medium` or `high` (auth, security, DB/schema, concurrency, public API/contract changes); large flow (4+ files or 2+ independent modules); ambiguous request where reading code is required to formulate the spec or ask clarifying questions; or the user explicitly asks for `normal`, `no-ef`, or `/plan`.
 - **Record:** note `mode: ef` or `mode: normal` at closure (report/`.trail/`) for auditability.
-- **`ef` flow:** the Planner gives the Executor only the short objective + allowed files + verifiable `Accept` (pointing to `~/.agents/skills/<name>/SKILL.md` when a skill applies); the Executor explores and implements first; the Planner still defines `Cases:` + executable `Accept`, verifies a clean baseline, dispatches to the Executor, and validates afterward (`git diff`, `Accept`, `scope_check.py` for scope/tests).
+- **`ef` flow:** the Planner gives the Executor only the short objective + allowed files + verifiable `Accept` (pointing to `~/.agents/skills/<name>/SKILL.md` when a skill applies); the Executor explores and implements first; the Planner still defines `Cases:` + executable `Accept`, verifies a clean baseline, dispatches to the Executor with `--mode ef`, and validates afterward (`git diff`, `Accept`, `scope_check.py` for scope/tests).
+- **`normal` dispatches:** use `--mode normal` (default, `deepseek/deepseek-v4.1-flash`, `effort=off`), whether implicit or chosen via `normal`/`no-ef` opt-out.
 - **Failure:** if validation fails, the Planner reads the relevant code and runs 1 guided retry (concrete error + minimal fix). If it fails again, roll back and return to the user — do not insist or switch to normal mode mid-task.
 - **Gate waiver and revert:** promoting `ef` to automatic for these narrow categories waives the 5–10 task Phase 2 A/B gate; keep logging `mode: ef|normal` and revert `ef` to manual opt-in if retry/rework rate exceeds ~20–30%.
 - **`normal` mode:** Planner plans in detail (contracts/cases) and the Executor simply executes the plan.
