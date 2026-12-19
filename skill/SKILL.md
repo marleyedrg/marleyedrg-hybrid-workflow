@@ -28,7 +28,7 @@ Syntax: `herdr-dispatch --wait --close [--worker <profile>] [--risk <low|medium|
 - **Outline (>150 lines):** for any file >150 lines, extract signatures/symbols and read only the necessary ranges.
 - **100% Executor writes/mutates:** all writing (code and tests) and mutating commands (including rollback `git reset --hard <baseline>`) belong to the Executor, never the Planner. Baseline rollback is printed by `queue.py` and executed only by the Executor on the working branch.
 - **Commits:** no automatic attribution trailers; preserve Git `user.name`/`user.email`.
-- **`ef` experimental mode:** Executor-first on a small `low` task (section 5).
+- **`ef` auto mode:** Executor-first is the automatic default for small `low`-risk tasks (section 5).
 
 ## 2. Batch Queue (`scripts/queue.py`)
 
@@ -85,12 +85,18 @@ python3 "$SKILL_DIR/scripts/scope_check.py" --repo <path> --baseline <sha> --fil
 python3 "$SKILL_DIR/scripts/token_audit.py" [<transcript_full.jsonl>] [--by-phase]
 ```
 
-## 5. Experimental `ef` Mode (Executor-First)
+## 5. Automatic `ef` Mode (Executor-First) and `no-ef` Opt-Out
 
-- **Scope:** small task only (`low`), 1–3 files, and `low` risk. For `medium`/`high` or a queue plan, use `normal` mode.
-- **Record:** note `mode: ef` or `mode: normal` at closure (report/`.trail/`) to enable Phase 2 comparison.
-- **`ef` flow:** the Planner gives the Executor only the short objective + allowed files + verifiable `Accept` and lets the Executor explore and implement first; the Planner validates afterward (`git diff`, `Accept`, `scope_check.py` for scope/tests).
-- **Failure:** if validation fails, 1 guided retry (point out the concrete error and the minimal fix). If it fails again, return to the user — do not insist or switch to normal mode mid-task.
+- **Default:** `ef` is the automatic default for small `low`-risk tasks, so the user does not need to type `ef` in daily use. `normal` (Planner-first) remains mandatory whenever any rule below forces it.
+- **Auto-`ef` applies automatically ONLY when ALL are true:**
+  1. **Small, obvious scope:** 1–3 files, single module, no public interface/contract, schema, migration, lockfile, or global config change — clearly bounded from the prompt itself (no guessing hidden coupling).
+  2. **Strictly bounded `low`-risk category:** visual/UI/CSS/layout/copy/i18n tweaks (colors, alignment, spacing, text, removing styles — automated `Accept` covers build/lint, visual acceptance remains manual); mechanical edits (renames, import cleanup, doc/README updates, small config value tweaks); or tasks where the user explicitly names the target file(s) and exact change.
+  3. **Clear intent:** no design ambiguity that requires the Planner to read code before deciding what to change.
+- **Always stays `normal` (Planner-first) when ANY is true:** any bug fix or logic/behavior change (unless the user explicitly types `ef`); risk is `medium` or `high` (auth, security, DB/schema, concurrency, public API/contract changes); large flow (4+ files or 2+ independent modules); ambiguous request where reading code is required to formulate the spec or ask clarifying questions; or the user explicitly asks for `normal`, `no-ef`, or `/plan`.
+- **Record:** note `mode: ef` or `mode: normal` at closure (report/`.trail/`) for auditability.
+- **`ef` flow:** the Planner gives the Executor only the short objective + allowed files + verifiable `Accept` (pointing to `~/.agents/skills/<name>/SKILL.md` when a skill applies); the Executor explores and implements first; the Planner still defines `Cases:` + executable `Accept`, verifies a clean baseline, dispatches to the Executor, and validates afterward (`git diff`, `Accept`, `scope_check.py` for scope/tests).
+- **Failure:** if validation fails, the Planner reads the relevant code and runs 1 guided retry (concrete error + minimal fix). If it fails again, roll back and return to the user — do not insist or switch to normal mode mid-task.
+- **Gate waiver and revert:** promoting `ef` to automatic for these narrow categories waives the 5–10 task Phase 2 A/B gate; keep logging `mode: ef|normal` and revert `ef` to manual opt-in if retry/rework rate exceeds ~20–30%.
 - **`normal` mode:** Planner plans in detail (contracts/cases) and the Executor simply executes the plan.
 - **Skill delegation (`~/.agents/skills/<name>/SKILL.md`):** on a delegated task (especially `ef`), when a skill available at `~/.agents/skills/<name>/SKILL.md` applies, the Planner does not need to read it: just point to the path in the dispatch prompt and require the Executor to read it, follow the skill, and run its verification scripts in `Accept`. Example:
   ```text
