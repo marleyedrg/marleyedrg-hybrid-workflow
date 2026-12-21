@@ -139,6 +139,12 @@ herdr-dispatch --wait --risk high --worker codex --timeout 900 --close <target_d
 
 Leave off `--close` only when you want to keep the Executor's pane open to poke around.
 
+### Watchdog (on by default with `--wait`)
+
+The watchdog polls the Executor's pane every ~15s (`HYBRID_WATCHDOG_INTERVAL`) so a stuck Executor doesn't burn the whole `--timeout`. Opt out with `--no-watchdog` (`--watchdog` is accepted for compatibility); tune the stall threshold with `HYBRID_WATCHDOG_STALL` (default 90s). On a repetitive error loop (same error ≥2× in the pane snapshot) or a stall (pane unchanged >90s, when not actively rendering), it prints `[watchdog] <reason>` plus the last 30 pane lines, sends `C-c`, closes the pane, and exits `125` — the Planner regains control immediately instead of waiting for the timeout.
+
+Relatedly, the Executor is **fail-fast**: on a non-trivial build/test/render error (or after one quick check still failing) it stops immediately — no looping or guessing workarounds — and hands back to the Planner the exact error, the failing command, and its diagnosis.
+
 ## Project layout
 
 ```text

@@ -42,13 +42,13 @@ elif sub == "send-text":
             fh.write(cmd + "\\n")
     log("send-text")
     match = re.search(r"HERDR_DONE_FILE=(\\S+)", cmd)
-    if match:
+    if match and not os.environ.get("FAKE_HERDR_NO_DONE"):
         with open(match.group(1), "w", encoding="utf-8") as fh:
             fh.write("1700000000.000000\\n")
 elif sub == "send-keys":
-    log("send-keys")
+    log(" ".join(args))
 elif sub == "close":
-    log("close")
+    log(" ".join(args))
 elif sub == "read":
     log("read")
     if os.environ.get("FAKE_HERDR_READ_FAIL"):
@@ -170,6 +170,80 @@ class DispatchWaitSummaryTests(unittest.TestCase):
         log = self.log.read_text(encoding="utf-8")
         self.assertIn("read", log)
         self.assertIn("close", log)
+
+
+class WatchdogTests(DispatchWaitSummaryTests):
+    WD_ENV = {"HYBRID_WATCHDOG_INTERVAL": "1", "HYBRID_WATCHDOG_STALL": "2"}
+
+    def test_watchdog_error_loop_exits_125(self):
+        pane = "working...\nError: build failed for mod 123\nError: build failed for mod 456\nagain\n"
+        result = self.run_dispatch(
+            pane,
+            extra_args=["--watchdog"],
+            extra_env={**self.WD_ENV, "FAKE_HERDR_NO_DONE": "1"},
+        )
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+        self.assertIn("[watchdog]", result.stdout)
+        self.assertIn("repetitive error loop", result.stdout)
+        self.assertIn("Error: build failed", result.stdout)
+
+    def test_watchdog_abort_sends_ctrl_c_and_closes_pane(self):
+        pane = "working...\nError: build failed for mod 123\nError: build failed for mod 456\nagain\n"
+        result = self.run_dispatch(
+            pane,
+            extra_args=["--watchdog"],
+            extra_env={**self.WD_ENV, "FAKE_HERDR_NO_DONE": "1"},
+        )
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+        log = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("pane send-keys %s C-c" % PANE_ID, log)
+        self.assertIn("pane close %s" % PANE_ID, log)
+        self.assertLess(
+            log.index("pane send-keys %s C-c" % PANE_ID),
+            log.index("pane close %s" % PANE_ID),
+        )
+
+    def test_watchdog_stall_exits_125(self):
+        result = self.run_dispatch(
+            "still thinking...\n",
+            extra_args=["--watchdog"],
+            extra_env={**self.WD_ENV, "FAKE_HERDR_NO_DONE": "1"},
+        )
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+        self.assertIn("[watchdog]", result.stdout)
+        self.assertIn("stall", result.stdout)
+        self.assertIn("still thinking...", result.stdout)
+
+    def test_watchdog_normal_completion_exits_0(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n",
+            extra_args=["--watchdog"],
+            extra_env=self.WD_ENV,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("[watchdog]", result.stdout)
+        self.assertIn("REPORT", result.stdout)
+
+    def test_watchdog_on_by_default_with_wait(self):
+        pane = "working...\nError: build failed for mod 123\nError: build failed for mod 456\nagain\n"
+        result = self.run_dispatch(
+            pane,
+            extra_env={**self.WD_ENV, "FAKE_HERDR_NO_DONE": "1"},
+        )
+        self.assertEqual(result.returncode, 125, result.stdout + result.stderr)
+        self.assertIn("[watchdog]", result.stdout)
+        self.assertIn("repetitive error loop", result.stdout)
+
+    def test_no_watchdog_disables_default_watchdog(self):
+        pane = "working...\nError: build failed for mod 123\nError: build failed for mod 456\nagain\n"
+        result = self.run_dispatch(
+            pane,
+            extra_args=["--no-watchdog"],
+            extra_env={**self.WD_ENV, "FAKE_HERDR_NO_DONE": "1"},
+        )
+        # Watchdog off: no 125 abort; wait runs to --timeout (20s in fixture) -> 124.
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertNotIn("[watchdog]", result.stdout)
 
 
 class ModeTests(DispatchWaitSummaryTests):

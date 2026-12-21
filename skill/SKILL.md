@@ -14,12 +14,13 @@ Single source of truth for Planner + Executor (any AI).
 
 ## 1. Dispatch (`herdr-dispatch --wait --close`)
 
-Syntax: `herdr-dispatch --wait --close [--worker <profile>] [--mode <ef|normal>] [--risk <low|medium|high>] [--timeout <sec>] <target_dir> "<prompt>"`
+Syntax: `herdr-dispatch --wait [--no-watchdog] --close [--worker <profile>] [--mode <ef|normal>] [--risk <low|medium|high>] [--timeout <sec>] <target_dir> "<prompt>"`
 
 - `--worker`: `deepseek` (default), `claude`, `codex`, `aider`, or custom (`HYBRID_WORKER_CMD`); user default in `~/.config/hybrid-workflow/env`.
 - `--mode <ef|normal>`: Executor mode for the `deepseek`/`command-code` profile; `ef` → model `meta/muse-ember-1.1`, effort `low`; `normal` (default) → model `deepseek/deepseek-v4.1-flash`, effort `off`. Env overrides: `HYBRID_EF_MODEL` / `HYBRID_EF_EFFORT` and `HYBRID_NORMAL_MODEL` / `HYBRID_NORMAL_EFFORT` (empty effort omits `--effort`).
 - `--risk <low|medium|high>`: picks the worker via `HYBRID_WORKER_LOW/MEDIUM/HIGH` when `--worker` is not passed (precedence: `--worker` > `HYBRID_WORKER_<RISK>` > `HYBRID_WORKER` > `deepseek`).
 - `--timeout <sec>`: wait cap (default 300s); only on heavy slices.
+- `--watchdog` / `--no-watchdog`: watchdog is **ON by default** with `--wait` (`--watchdog` kept accepted for backwards compatibility; opt out with `--no-watchdog`): poll `herdr pane read <pane> --source recent --lines 40` every ~15s (`HYBRID_WATCHDOG_INTERVAL`), aborting the wait with exit `125`, printing `[watchdog] <reason>` plus the last 30 pane lines, on a repetitive error loop (same error/failure pattern ≥2× in the snapshot) or a critical stall (pane unchanged >90s, `HYBRID_WATCHDOG_STALL`, when not actively rendering frames — changing output resets the timer); the Planner immediately regains control instead of waiting for `--timeout`.
 - `--close`: mandatory by default to close the pane on completion (omit only if you need to inspect the open pane).
 - Ultra-lean prompt: plan path + section/slice + 1 non-obvious constraint; never repeat what is already in the plan.
 - `--risk high` in the small flow (1–3 files) requires explicit user `ok` before dispatching.
@@ -28,6 +29,7 @@ Syntax: `herdr-dispatch --wait --close [--worker <profile>] [--mode <ef|normal>]
 - **Script validation:** `scope_check.py` (scope, test integrity, skip/xfail, and `--red` on `medium`/`high`); on `medium`/`high`, mandatory adversarial gate (`GO`/`RESHAPE`/`KILL`).
 - **Outline (>150 lines):** for any file >150 lines, extract signatures/symbols and read only the necessary ranges.
 - **100% Executor writes/mutates:** all writing (code and tests) and mutating commands (including rollback `git reset --hard <baseline>`) belong to the Executor, never the Planner. Baseline rollback is printed by `queue.py` and executed only by the Executor on the working branch.
+- **Executor fail-fast (hand-back on error):** on a non-trivial build/test/render error (or after 1 quick check still fails), the Executor MUST stop immediately — no looping or guessing workarounds — and return to the Planner the exact error message, failing command, and diagnosis.
 - **Commits:** no automatic attribution trailers; preserve Git `user.name`/`user.email`.
 - **`ef` auto mode:** Executor-first is the automatic default for small `low`-risk tasks (section 5).
 

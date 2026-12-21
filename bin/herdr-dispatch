@@ -17,6 +17,8 @@ usage() {
   echo "      --wait             Wait for the dispatched agent to signal completion"
   echo "      --timeout <sec>    Timeout in seconds for --wait (default: 300)"
   echo "      --close            Close the pane after a successful --wait"
+  echo "      --watchdog         With --wait (ON by default): poll pane every ~15s; abort exit 125 on repetitive error loop or >90s stall"
+  echo "      --no-watchdog      With --wait: disable the default watchdog polling"
   echo "      --direction <dir>  Pane split direction: right (default) or down"
   echo "      --worker <profile> Worker: deepseek (default), claude, codex, aider, custom"
   echo "      --risk <level>     Risk level: low, medium, high (selects HYBRID_WORKER_LOW/MEDIUM/HIGH)"
@@ -37,6 +39,9 @@ usage() {
 
 wait_flag=0
 close_flag=0
+watchdog_flag=1
+watchdog_interval=${HYBRID_WATCHDOG_INTERVAL:-15}
+watchdog_stall=${HYBRID_WATCHDOG_STALL:-90}
 timeout=300
 direction_flag=""
 worker_flag=""
@@ -76,6 +81,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --close)
       close_flag=1
+      shift
+      ;;
+    --watchdog)
+      watchdog_flag=1
+      shift
+      ;;
+    --no-watchdog)
+      watchdog_flag=0
       shift
       ;;
     --direction)
@@ -290,13 +303,61 @@ echo "$new_pane"
 
 if [ "$wait_flag" -eq 1 ]; then
   deadline=$(( $(date +%s) + timeout ))
+  watchdog_next=$(( $(date +%s) + watchdog_interval ))
+  watchdog_last_seen=""
+  watchdog_last_change=$(date +%s)
   while :; do
     if [ -s "$tmpfile" ]; then
       break
     fi
+    now=$(date +%s)
     if [ "$(date +%s)" -ge "$deadline" ]; then
       echo "herdr-dispatch: timed out waiting for completion after ${timeout}s" >&2
       exit 124
+    fi
+    if [ "$watchdog_flag" -eq 1 ] && [ "$now" -ge "$watchdog_next" ]; then
+      watchdog_next=$(( now + watchdog_interval ))
+      watchdog_pane=$(herdr pane read "$new_pane" --source recent --lines 40 2>/dev/null || true)
+      watchdog_reason=""
+      if [ -n "$watchdog_pane" ]; then
+        # Normalize: strip ANSI/CR, trailing ws; ignore frame/motion lines? Use exact non-empty lines.
+        # Error loop: same normalized non-empty line >=2 in last 40 lines and looks like an error, OR same line repeated consecutively >=2 with error keyword.
+        watchdog_reason=$(printf '%s\n' "$watchdog_pane" | python3 -c '
+import sys, re, collections
+text = sys.stdin.read()
+text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", text)
+lines = [re.sub(r"\s+", " ", l.strip()) for l in text.replace("\r","").splitlines()]
+lines = [l for l in lines if l]
+err_re = re.compile(r"(?i)\b(error|exception|traceback|failed|failure|fatal|panic|timeout|timed out|denied|not found|invalid|assert)\b")
+counts = collections.Counter()
+for l in lines:
+    if err_re.search(l):
+        # collapse numbers/paths-ish suffixes lightly so same error with different counts/ids matches
+        key = re.sub(r"\d+", "#", l)
+        counts[key] += 1
+for key, c in counts.items():
+    if c >= 2:
+        print("repetitive error loop (>=%d) x%d: %s" % (2, c, key[:160]))
+        break
+' 2>/dev/null || true)
+        # Stall detection: unchanged snapshot (exact text) for > watchdog_stall secs.
+        # Actively rendering frames change the snapshot, resetting the timer -- hence "when not actively rendering".
+        if [ -z "$watchdog_reason" ]; then
+          if [ "$watchdog_pane" != "$watchdog_last_seen" ]; then
+            watchdog_last_seen="$watchdog_pane"
+            watchdog_last_change=$now
+          elif [ $(( now - watchdog_last_change )) -gt "$watchdog_stall" ]; then
+            watchdog_reason="critical stall: pane unchanged for $(( now - watchdog_last_change ))s (> ${watchdog_stall}s)"
+          fi
+        fi
+      fi
+      if [ -n "$watchdog_reason" ]; then
+        echo "[watchdog] $watchdog_reason"
+        printf '%s\n' "$watchdog_pane" | tail -n 30
+        herdr pane send-keys "$new_pane" C-c >&2 || true
+        herdr pane close "$new_pane" >&2 || true
+        exit 125
+      fi
     fi
     sleep 1
   done

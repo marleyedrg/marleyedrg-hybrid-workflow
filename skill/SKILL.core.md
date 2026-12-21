@@ -6,6 +6,8 @@
 - **Baseline and commit:** `start --baseline <sha>` requires a clean tree (dirty tree/invalid SHA = exit code 2, no stash); with a baseline, `record` or `--none` before `done`; `done --commit <sha>` records the commit.
 - **Retry and rollback:** `start --retry` does not require a clean tree; max. 2 attempts (3rd exits with code 2 → `replan`/revision tNr2 or return to the user); rollback `git reset --hard <baseline>` is printed and executed only by the Executor, never by the Planner.
 - **Writing:** 100% Executor writes code and tests and runs mutating commands; Planner only reads, researches, plans, and validates locally.
+- **Executor fail-fast (hand-back on error):** on a non-trivial build/test/render error (or after 1 quick check still fails), stop immediately — no looping or guessing workarounds — and return to the Planner the exact error message, failing command, and diagnosis.
+- **Watchdog:** ON by default with `--wait` (opt out `--no-watchdog`; `--watchdog` accepted for compatibility; polls pane ~15s, env `HYBRID_WATCHDOG_INTERVAL`/`HYBRID_WATCHDOG_STALL` override); exit `125` + `[watchdog] <reason>` + last 30 pane lines on repetitive error loop (same error ≥2×) or stall (unchanged >90s, not rendering) — Planner regains control immediately instead of `--timeout`.
 - **Outline (>150 lines):** in any file >150 lines, extract signatures/symbols and read only the necessary ranges.
 - **Compact:** after `done`, run `compacted` and request `/compact` when `slices_since_compact >= 2` or before the next `--risk high` slice.
 - **Risk:** `--risk high` in the small flow (1–3 files) requires explicit user `ok` before dispatch; `medium`/`high` requires an adversarial gate (GO/RESHAPE/KILL).
