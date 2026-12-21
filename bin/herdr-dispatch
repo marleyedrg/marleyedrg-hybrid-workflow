@@ -313,6 +313,10 @@ if [ "$wait_flag" -eq 1 ]; then
     now=$(date +%s)
     if [ "$(date +%s)" -ge "$deadline" ]; then
       echo "herdr-dispatch: timed out waiting for completion after ${timeout}s" >&2
+      if [ "$close_flag" -eq 1 ]; then
+        herdr pane send-keys "$new_pane" C-c >&2 || true
+        herdr pane close "$new_pane" >&2 || true
+      fi
       exit 124
     fi
     if [ "$watchdog_flag" -eq 1 ] && [ "$now" -ge "$watchdog_next" ]; then

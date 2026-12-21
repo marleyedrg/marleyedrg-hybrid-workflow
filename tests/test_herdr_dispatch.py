@@ -246,6 +246,27 @@ class WatchdogTests(DispatchWaitSummaryTests):
         self.assertNotIn("[watchdog]", result.stdout)
 
 
+class TimeoutCloseTests(DispatchWaitSummaryTests):
+    def test_timeout_with_close_sends_ctrl_c_and_closes_pane_before_exit_124(self):
+        # run_dispatch already passes --close; override --timeout to 2s
+        # (later --timeout wins) and suppress the done file so the wait
+        # only ends via timeout. Watchdog off so 125 cannot pre-empt 124.
+        result = self.run_dispatch(
+            "still working...\n",
+            extra_args=["--no-watchdog", "--timeout", "2"],
+            extra_env={"FAKE_HERDR_NO_DONE": "1"},
+        )
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        self.assertIn("timed out", result.stderr)
+        log = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("pane send-keys %s C-c" % PANE_ID, log)
+        self.assertIn("pane close %s" % PANE_ID, log)
+        self.assertLess(
+            log.index("pane send-keys %s C-c" % PANE_ID),
+            log.index("pane close %s" % PANE_ID),
+        )
+
+
 class ModeTests(DispatchWaitSummaryTests):
     def sent_cmd(self):
         return self.cmd_file.read_text(encoding="utf-8")
