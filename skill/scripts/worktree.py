@@ -13,6 +13,7 @@ import sys
 from typing import Any
 
 VALID_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+MAX_ID_LENGTH = 64
 DEFAULT_BASE_DIR = "/tmp/hw-worktrees"
 DEFAULT_STRATEGY = "cherry-pick"
 EXCLUDE_ENTRY = ".commandcode/"
@@ -51,6 +52,10 @@ def validate_id(worktree_id: str) -> str:
     if not worktree_id or not VALID_ID_RE.match(worktree_id):
         raise WorktreeError(
             f"invalid id '{worktree_id}': must match {VALID_ID_RE.pattern}", code=2
+        )
+    if len(worktree_id) > MAX_ID_LENGTH:
+        raise WorktreeError(
+            f"invalid id '{worktree_id}': must be at most {MAX_ID_LENGTH} characters", code=2
         )
     return worktree_id
 

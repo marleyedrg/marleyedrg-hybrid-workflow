@@ -330,6 +330,41 @@ class WorktreeManagerTests(unittest.TestCase):
         self.assertIn("hw/t4", result.stderr)
         self.assertEqual(git(self.repo, "rev-parse", "HEAD").stdout.strip(), self.baseline)
 
+    def test_rejects_id_longer_than_64_chars(self):
+        too_long = "a" * 65
+        result = self.run_cli(
+            "create",
+            "--repo", str(self.repo),
+            "--id", too_long,
+            "--baseline", self.baseline,
+            "--base-dir", str(self.base_dir),
+            "--json",
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid id", result.stderr)
+
+    def test_allows_id_of_exactly_64_chars(self):
+        exact = "a" * 64
+        payload = self.create(exact)
+        self.assertEqual(payload["id"], exact)
+
+    def test_status_accepts_base_dir_flag(self):
+        payload = self.create()
+        status = self.status()
+        self.assertEqual(status["path"], payload["path"])
+        self.assertTrue(status["exists"])
+
+    def test_status_without_base_dir_uses_default(self):
+        result = self.run_cli(
+            "status",
+            "--repo", str(self.repo),
+            "--id", "t4",
+            "--json",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["id"], "t4")
+
     def test_integrate_zero_commits_succeeds_with_allow_empty(self):
         self.create()
         result = self.run_cli(
