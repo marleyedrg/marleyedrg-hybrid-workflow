@@ -341,5 +341,131 @@ class ModeTests(DispatchWaitSummaryTests):
         self.assertNotIn("''", cmd)
 
 
+class RoleTests(DispatchWaitSummaryTests):
+    def sent_cmd(self):
+        return self.cmd_file.read_text(encoding="utf-8")
+
+    def test_role_backend_resolves_model_effort_and_skill(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n", extra_args=["--role", "backend"]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cmd = self.sent_cmd()
+        self.assertIn("--model deepseek/deepseek-v4.1-flash", cmd)
+        self.assertIn("--effort low", cmd)
+        self.assertIn("--skill ", cmd)
+        self.assertIn("backend", cmd)
+
+    def test_role_respects_mode_default_role(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n",
+            extra_args=["--role", "default", "--mode", "ef"],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cmd = self.sent_cmd()
+        self.assertIn("--model meta/muse-ember-1.1", cmd)
+        self.assertIn("--effort low", cmd)
+
+    def test_role_reviewer_medium_effort(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n", extra_args=["--role", "reviewer"]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cmd = self.sent_cmd()
+        self.assertIn("--model deepseek/deepseek-v4.1-flash", cmd)
+        self.assertIn("--effort medium", cmd)
+
+    def test_explicit_worker_overrides_role_worker(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n",
+            extra_args=["--role", "backend", "--worker", "claude"],
+            extra_env={"FAKE_HERDR_NO_DONE": "1"},
+        )
+        self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
+        cmd = self.sent_cmd()
+        self.assertIn("claude -p --dangerously-skip-permissions", cmd)
+
+    def test_unknown_role_exits_nonzero(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n", extra_args=["--role", "nonexistent"]
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unknown role", result.stderr)
+
+    def test_name_passes_n_flag_to_command_code(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n", extra_args=["--name", "slice-t6"]
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cmd = self.sent_cmd()
+        self.assertIn("-n slice-t6", cmd)
+        self.assertIn("command-code --yolo", cmd)
+
+    def test_name_with_role(self):
+        result = self.run_dispatch(
+            "REPORT\nstatus: ok\n",
+            extra_args=["--role", "tests", "--name", "t6-tests"],
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("-n t6-tests", self.sent_cmd())
+
+
+class DoneFileTests(DispatchWaitSummaryTests):
+    def run_nonblocking(self, done_file, extra_args=None, extra_env=None):
+        env = dict(os.environ)
+        env["PATH"] = str(self.bin_dir) + os.pathsep + env.get("PATH", "")
+        env["HOME"] = str(self.tmp)
+        env["FAKE_HERDR_LOG"] = str(self.log)
+        env["FAKE_HERDR_CMD_FILE"] = str(self.cmd_file)
+        for key in (
+            "HYBRID_WORKER",
+            "HYBRID_WORKER_CMD",
+            "HYBRID_EF_MODEL",
+            "HYBRID_EF_EFFORT",
+            "HYBRID_NORMAL_MODEL",
+            "HYBRID_NORMAL_EFFORT",
+            "HYBRID_WORKER_LOW",
+            "HYBRID_WORKER_MEDIUM",
+            "HYBRID_WORKER_HIGH",
+            "DELEGATE_ACTIVE",
+        ):
+            env.pop(key, None)
+        if extra_env:
+            env.update(extra_env)
+        self.cmd_file.unlink(missing_ok=True)
+        return subprocess.run(
+            [
+                "bash",
+                str(DISPATCH),
+                "--done-file",
+                str(done_file),
+                *(extra_args or []),
+                str(self.work),
+                "Execute Slice t6",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+
+    def test_done_file_sets_env_without_blocking_and_persists(self):
+        done_file = self.tmp / "custom-done"
+        result = self.run_nonblocking(done_file)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], PANE_ID)
+        cmd = self.cmd_file.read_text(encoding="utf-8")
+        self.assertIn("HERDR_DONE_FILE=%s" % done_file, cmd)
+        self.assertTrue(done_file.exists())
+        self.assertEqual(done_file.read_text(encoding="utf-8").strip(), "1700000000.000000")
+
+    def test_done_file_with_role_is_nonblocking(self):
+        done_file = self.tmp / "role-done"
+        result = self.run_nonblocking(done_file, extra_args=["--role", "backend"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], PANE_ID)
+        self.assertIn("--skill ", self.cmd_file.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

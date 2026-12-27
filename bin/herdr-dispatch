@@ -23,6 +23,9 @@ usage() {
   echo "      --worker <profile> Worker: deepseek (default), claude, codex, aider, custom"
   echo "      --risk <level>     Risk level: low, medium, high (selects HYBRID_WORKER_LOW/MEDIUM/HIGH)"
   echo "      --mode <ef|normal> Executor mode for deepseek/command-code profile: ef or normal (default: normal)"
+  echo "      --role <name>      Resolve worker/model/effort/skill via roles.py (default: legacy mode)"
+  echo "      --name <label>     Pass -n <label> to command-code (deepseek profile)"
+  echo "      --done-file <path> Use <path> as HERDR_DONE_FILE (non-blocking without --wait)"
   echo ""
   echo "Environment:"
   echo "  HYBRID_WORKER      Default worker profile (overridden by --worker)"
@@ -47,6 +50,9 @@ direction_flag=""
 worker_flag=""
 risk_flag=""
 mode_flag="normal"
+role_flag=""
+name_flag=""
+done_file_flag=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -151,6 +157,33 @@ while [ "$#" -gt 0 ]; do
           ;;
       esac
       ;;
+    --role)
+      if [ "$#" -lt 2 ]; then
+        echo "herdr-dispatch: --role requires an argument" >&2
+        usage >&2
+        exit 1
+      fi
+      role_flag=$2
+      shift 2
+      ;;
+    --name)
+      if [ "$#" -lt 2 ]; then
+        echo "herdr-dispatch: --name requires an argument" >&2
+        usage >&2
+        exit 1
+      fi
+      name_flag=$2
+      shift 2
+      ;;
+    --done-file)
+      if [ "$#" -lt 2 ]; then
+        echo "herdr-dispatch: --done-file requires an argument" >&2
+        usage >&2
+        exit 1
+      fi
+      done_file_flag=$2
+      shift 2
+      ;;
     --)
       shift
       break
@@ -212,6 +245,40 @@ if [ -z "$worker" ]; then
   fi
 fi
 
+if [ "$mode_flag" = "ef" ]; then
+  model=${HYBRID_EF_MODEL-meta/muse-ember-1.1}
+  effort=${HYBRID_EF_EFFORT-low}
+else
+  model=${HYBRID_NORMAL_MODEL-deepseek/deepseek-v4.1-flash}
+  effort=${HYBRID_NORMAL_EFFORT-off}
+fi
+
+skill_dir=""
+if [ -n "$role_flag" ]; then
+  roles_py=""
+  if [ -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/skill/scripts/roles.py" ]; then
+    roles_py="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/skill/scripts/roles.py"
+  elif [ -f "${HOME}/.agents/skills/hybrid-workflow/scripts/roles.py" ]; then
+    roles_py="${HOME}/.agents/skills/hybrid-workflow/scripts/roles.py"
+  else
+    echo "herdr-dispatch: roles.py not found (looked in ../skill/scripts and \$HOME/.agents/skills/hybrid-workflow/scripts)" >&2
+    exit 1
+  fi
+  if ! role_json=$(python3 "$roles_py" resolve "$role_flag" --mode "$mode_flag" --json 2>&1); then
+    echo "$role_json" >&2
+    exit 1
+  fi
+  if [ -z "$worker_flag" ]; then
+    resolved_worker=$(printf '%s' "$role_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("worker") or "")')
+    if [ -n "$resolved_worker" ]; then
+      worker=$resolved_worker
+    fi
+  fi
+  model=$(printf '%s' "$role_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("model") or "")')
+  effort=$(printf '%s' "$role_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("effort") or "")')
+  skill_dir=$(printf '%s' "$role_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("skill_dir") or "")')
+fi
+
 case "$worker" in
   deepseek | claude | codex | aider) ;;
   custom)
@@ -227,18 +294,12 @@ case "$worker" in
     ;;
 esac
 
-if [ "$mode_flag" = "ef" ]; then
-  model=${HYBRID_EF_MODEL-meta/muse-ember-1.1}
-  effort=${HYBRID_EF_EFFORT-low}
-else
-  model=${HYBRID_NORMAL_MODEL-deepseek/deepseek-v4.1-flash}
-  effort=${HYBRID_NORMAL_EFFORT-off}
-fi
-
 tmpfile=""
 if [ "$wait_flag" -eq 1 ]; then
   tmpfile=$(mktemp /tmp/herdr-done-XXXXXX)
   trap 'rm -f "$tmpfile"' EXIT
+elif [ -n "$done_file_flag" ]; then
+  tmpfile=$done_file_flag
 fi
 
 focused_pane=$(herdr pane list | python3 -c '
@@ -267,7 +328,7 @@ print(pane_id)
 
 cmd=$(python3 -c '
 import shlex, sys
-profile, target_dir, prompt, tmpfile, custom_cmd, model, effort = sys.argv[1:8]
+profile, target_dir, prompt, tmpfile, custom_cmd, model, effort, skill_dir, name_flag = sys.argv[1:10]
 q = shlex.quote
 
 if profile == "deepseek":
@@ -276,6 +337,10 @@ if profile == "deepseek":
         parts += ["--model", q(model)]
     if effort:
         parts += ["--effort", q(effort)]
+    if skill_dir:
+        parts += ["--skill", q(skill_dir)]
+    if name_flag:
+        parts += ["-n", q(name_flag)]
     parts.append(q(prompt))
     worker_cmd = " ".join(parts)
     if tmpfile:
@@ -294,7 +359,7 @@ if tmpfile:
     done = q(tmpfile)
     line = "%s; [ -s %s ] || date +%%s.%%N > %s" % (line, done, done)
 print(line)
-' "$worker" "$target_dir" "$prompt" "$tmpfile" "${HYBRID_WORKER_CMD:-}" "$model" "$effort")
+' "$worker" "$target_dir" "$prompt" "$tmpfile" "${HYBRID_WORKER_CMD:-}" "$model" "$effort" "$skill_dir" "$name_flag")
 
 herdr pane send-text "$new_pane" "$cmd" >&2
 herdr pane send-keys "$new_pane" enter >&2
