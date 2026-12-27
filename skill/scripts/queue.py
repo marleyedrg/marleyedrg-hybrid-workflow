@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 import posixpath
@@ -14,8 +16,14 @@ import sys
 import tempfile
 from typing import Any
 
+try:
+    import roles as roles_module
+except ImportError:
+    roles_module = None
+
 VALID_RISKS = ("low", "medium", "high")
 VALID_MODES = ("serial", "worktree", "parallel")
+DEFAULT_ROLE = "default"
 DEFAULT_MAX_FILES_PER_SLICE = 3
 PLAN_PLACEHOLDER_TOKENS = ("-", "—", "–")
 PLAN_SLICE_HEADING_RE = re.compile(
@@ -26,7 +34,8 @@ PLAN_ANY_HEADING_RE = re.compile(r"^#{1,3}\s+")
 PLAN_FIELD_RE = re.compile(
     r"(?<![A-Za-z])(?:\*\*)?"
     r"(?P<label>acceptance|crit\w+rio de aceite|objective|objetivo|"
-    r"risk|risco|files|arquivos|deps|contracts|cases|casos|accept)"
+    r"risk|risco|files|arquivos|deps|contracts|cases|casos|accept|"
+    r"role|parent|branch)"
     r"(?:\*\*)?:(?:\*\*)?",
     re.IGNORECASE,
 )
@@ -138,14 +147,32 @@ def resolve_state_path(args: argparse.Namespace) -> str:
     return os.path.abspath(os.path.expanduser(state_path))
 
 
+@contextmanager
+def _state_lock(state_path: str, *, exclusive: bool = True):
+    lock_path = state_path + ".lock"
+    parent_dir = os.path.dirname(state_path)
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        try:
+            yield fd
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def load_state(state_path: str) -> dict[str, Any]:
     if not os.path.exists(state_path):
         fail_cli(f"Queue file not found: {state_path}. Run 'init' first.")
-    try:
-        with open(state_path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
-        fail_cli(f"Error reading state '{state_path}': {exc}")
+    with _state_lock(state_path, exclusive=False):
+        try:
+            with open(state_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, json.JSONDecodeError) as exc:
+            fail_cli(f"Error reading state '{state_path}': {exc}")
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         fail_cli(f"Invalid format in '{state_path}'.")
     for item in data["items"]:
@@ -158,27 +185,29 @@ def load_state(state_path: str) -> dict[str, Any]:
 
 def save_state(state_path: str, data: dict[str, Any]) -> None:
     parent_dir = os.path.dirname(state_path)
-    os.makedirs(parent_dir, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(
-        prefix=".tmp-hybrid-queue-",
-        suffix=".json",
-        dir=parent_dir,
-        text=True,
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2, ensure_ascii=False)
-            fh.write("\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, state_path)
-    except Exception:
-        if os.path.exists(tmp_path):
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-        raise
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+    with _state_lock(state_path, exclusive=True):
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".tmp-hybrid-queue-",
+            suffix=".json",
+            dir=parent_dir or ".",
+            text=True,
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, ensure_ascii=False)
+                fh.write("\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, state_path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
 
 
 def fail_cli(message: str, code: int = 1) -> None:
@@ -337,6 +366,9 @@ def parse_slice_fields(lines: list[str]) -> dict[str, Any]:
         "objetivo": "",
         "casos": [],
         "acceptance": [],
+        "role": "",
+        "parent": "",
+        "branch": "",
     }
     in_casos_block = False
     for line in lines:
@@ -371,6 +403,15 @@ def parse_slice_fields(lines: list[str]) -> dict[str, Any]:
             normalize_plan_label(match.group("label")) == "casos" for match in matches
         )
     return fields
+
+
+def _valid_roles() -> set[str] | None:
+    if roles_module is not None:
+        try:
+            return {role["role"] for role in roles_module.list_roles()}
+        except Exception:
+            return None
+    return None
 
 
 def build_items_from_plan(
@@ -422,6 +463,17 @@ def build_items_from_plan(
             if dep not in seen_ids:
                 fail_cli(f"Slice '{slice_id}': dependency '{dep}' does not exist in plan.")
 
+        role = fields["role"].strip() or DEFAULT_ROLE
+        valid_roles = _valid_roles()
+        if valid_roles is not None and role not in valid_roles:
+            fail_cli(
+                f"Slice '{slice_id}': invalid role '{role}' "
+                f"(use: {', '.join(sorted(valid_roles))})."
+            )
+        parent = fields["parent"].strip() or None
+        if parent in PLAN_PLACEHOLDER_TOKENS:
+            parent = None
+
         initial_status = "awaiting_approval" if risk == "high" else "queued"
         items.append(
             {
@@ -434,10 +486,14 @@ def build_items_from_plan(
                 "deps": deps,
                 "acceptance": acceptance,
                 "risk": risk,
+                "role": role,
+                "parent": parent,
                 "status": initial_status,
                 "mode": None,
                 "attempts": 0,
                 "worktree": None,
+                "branch": None,
+                "pane_id": None,
                 "notes": "",
                 "updated_at": now_iso(),
             }
@@ -520,6 +576,12 @@ def cmd_add(args: argparse.Namespace) -> None:
         fail_cli("--acceptance must contain at least one executable command.")
 
     initial_status = "awaiting_approval" if args.risk == "high" else "queued"
+    role = (getattr(args, "role", None) or DEFAULT_ROLE).strip() or DEFAULT_ROLE
+    valid_roles = _valid_roles()
+    if valid_roles is not None and role not in valid_roles:
+        fail_cli(
+            f"Invalid role '{role}' (use: {', '.join(sorted(valid_roles))})."
+        )
     new_item: dict[str, Any] = {
         "id": item_id,
         "title": args.title.strip(),
@@ -529,10 +591,14 @@ def cmd_add(args: argparse.Namespace) -> None:
         "deps": deps,
         "acceptance": acceptance,
         "risk": args.risk,
+        "role": role,
+        "parent": None,
         "status": initial_status,
         "mode": None,
         "attempts": 0,
         "worktree": None,
+        "branch": None,
+        "pane_id": None,
         "notes": "",
         "updated_at": now_iso(),
     }
@@ -597,8 +663,11 @@ def cmd_start(args: argparse.Namespace) -> None:
                 f"Item '{item['id']}' is waiting on unfinished dependencies: {', '.join(pending_deps)}."
             )
 
-    all_running = [it for it in data["items"] if it.get("status") == "running"]
-    running = [it for it in all_running if it["id"] != item["id"]]
+    all_active = [
+        it for it in data["items"] if it.get("status") in ("running", "validating")
+    ]
+    active = [it for it in all_active if it["id"] != item["id"]]
+    running = [it for it in active if it.get("status") == "running"]
     mode = args.mode
     if mode == "serial":
         running_serial = [it["id"] for it in running if it.get("mode") == "serial"]
@@ -616,11 +685,12 @@ def cmd_start(args: argparse.Namespace) -> None:
                 f"{', '.join(it['id'] for it in running_wt)}."
             )
 
-    for other in running:
+    for other in active:
         overlaps, reasons = items_overlap(item, other)
         if overlaps:
             fail_cli(
-                f"Conflict with running item '{other['id']}': {'; '.join(reasons)}."
+                f"Conflict with {other.get('status', 'running')} item '{other['id']}': "
+                f"{'; '.join(reasons)}."
             )
 
     baseline_raw = getattr(args, "baseline", None)
@@ -629,15 +699,19 @@ def cmd_start(args: argparse.Namespace) -> None:
         if not baseline_raw:
             fail_cli("--baseline cannot be empty.", code=2)
         repo = (getattr(args, "repo", None) or ".").strip() or "."
+        worktree_arg = args.worktree.strip() if args.worktree else None
+        check_repo = repo
+        if mode in ("worktree", "parallel") and worktree_arg:
+            check_repo = worktree_arg
         if not retry:
             status_proc = subprocess.run(
-                ["git", "-C", repo, "status", "--porcelain"],
+                ["git", "-C", check_repo, "status", "--porcelain"],
                 capture_output=True,
                 text=True,
             )
             if status_proc.returncode != 0:
                 fail_cli(
-                    f"Error checking git in '{repo}': {status_proc.stderr.strip()}",
+                    f"Error checking git in '{check_repo}': {status_proc.stderr.strip()}",
                     code=2,
                 )
             if status_proc.stdout.strip():
@@ -671,6 +745,23 @@ def cmd_start(args: argparse.Namespace) -> None:
     item["status"] = "running"
     item["mode"] = mode
     item["worktree"] = args.worktree.strip() if args.worktree else None
+    role_arg = getattr(args, "role", None)
+    if role_arg is not None and role_arg.strip():
+        role = role_arg.strip()
+        valid_roles = _valid_roles()
+        if valid_roles is not None and role not in valid_roles:
+            fail_cli(
+                f"Invalid role '{role}' (use: {', '.join(sorted(valid_roles))})."
+            )
+        item["role"] = role
+    elif not item.get("role"):
+        item["role"] = DEFAULT_ROLE
+    branch_arg = getattr(args, "branch", None)
+    if branch_arg is not None and branch_arg.strip():
+        item["branch"] = branch_arg.strip()
+    pane_arg = getattr(args, "pane_id", None)
+    if pane_arg is not None and pane_arg.strip():
+        item["pane_id"] = pane_arg.strip()
     item["updated_at"] = now_iso()
     save_state(state_path, data)
     wt_info = f", worktree={item['worktree']}" if item["worktree"] else ""
@@ -1003,6 +1094,90 @@ def cmd_status(args: argparse.Namespace) -> None:
     print(f"slices_since_compact: {slices_since_compact}")
 
 
+def cmd_ready(args: argparse.Namespace) -> None:
+    state_path = resolve_state_path(args)
+    data = load_state(state_path)
+    lookup = items_by_id(data)
+
+    max_wave = int(getattr(args, "max", None) or 0)
+    if max_wave < 1:
+        max_wave = int(data.get("max_parallel_worktrees", DEFAULT_MAX_WORKTREES))
+
+    active = [
+        it for it in data["items"] if it.get("status") in ("running", "validating")
+    ]
+
+    wave: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+
+    for item in data["items"]:
+        item_id = item.get("id")
+        if item.get("status") == "awaiting_approval":
+            skipped.append({"id": item_id, "reason": "awaiting_approval"})
+            continue
+        if item.get("status") != "queued":
+            continue
+
+        pending_deps = [
+            dep
+            for dep in item.get("deps", [])
+            if lookup.get(dep, {}).get("status") != "done"
+        ]
+        if pending_deps:
+            skipped.append(
+                {
+                    "id": item_id,
+                    "reason": "unfinished dependencies: " + ", ".join(pending_deps),
+                }
+            )
+            continue
+
+        if len(wave) >= max_wave:
+            skipped.append({"id": item_id, "reason": "wave limit reached"})
+            continue
+
+        conflict: list[str] = []
+        for other in active:
+            overlaps, reasons = items_overlap(item, other)
+            if overlaps:
+                conflict.append(f"{other['id']} ({'; '.join(reasons)})")
+        if conflict:
+            skipped.append(
+                {
+                    "id": item_id,
+                    "reason": "conflicts with active: " + ", ".join(conflict),
+                }
+            )
+            continue
+
+        wave_conflict: list[str] = []
+        for other in wave:
+            overlaps, reasons = items_overlap(item, other)
+            if overlaps:
+                wave_conflict.append(f"{other['id']} ({'; '.join(reasons)})")
+        if wave_conflict:
+            skipped.append(
+                {
+                    "id": item_id,
+                    "reason": "conflicts with wave: " + ", ".join(wave_conflict),
+                }
+            )
+            continue
+
+        wave.append(item)
+
+    if args.json:
+        print(json.dumps({"wave": wave, "skipped": skipped}, indent=2, ensure_ascii=False))
+        return
+
+    if wave:
+        print("ready wave: " + ", ".join(it["id"] for it in wave))
+    else:
+        print("ready wave: (empty)")
+    for entry in skipped:
+        print(f"skipped {entry['id']}: {entry['reason']}")
+
+
 def cmd_prompt(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
     data = load_state(state_path)
@@ -1029,6 +1204,16 @@ def cmd_prompt(args: argparse.Namespace) -> None:
         f"Risk: {item['risk']}",
         "Allowed files: " + ", ".join(item.get("files", [])),
     ]
+    role = item.get("role")
+    if role and role != DEFAULT_ROLE:
+        lines.append(f"Role: {role}")
+    worktree = item.get("worktree")
+    if worktree:
+        branch = item.get("branch")
+        if branch:
+            lines.append(f"Worktree: {worktree} (branch: {branch})")
+        else:
+            lines.append(f"Worktree: {worktree}")
     contracts = item.get("contracts", [])
     if contracts:
         lines.append("Contracts: " + ", ".join(contracts))
@@ -1103,6 +1288,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--contracts", default="")
     p_add.add_argument("--deps", default="")
     p_add.add_argument("--risk", choices=VALID_RISKS, default="low")
+    p_add.add_argument("--role", default=DEFAULT_ROLE)
     p_add.set_defaults(func=cmd_add)
 
     p_approve = sub.add_parser(
@@ -1115,6 +1301,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--id", required=True)
     p_start.add_argument("--mode", choices=VALID_MODES, default="serial")
     p_start.add_argument("--worktree", default=None)
+    p_start.add_argument("--branch", default=None)
+    p_start.add_argument("--pane-id", default=None)
+    p_start.add_argument("--role", default=None)
     p_start.add_argument("--baseline", default=None, help="Baseline SHA (requires a clean tree).")
     p_start.add_argument("--repo", default=".", help="Git repository used to validate the baseline.")
     p_start.add_argument(
@@ -1195,6 +1384,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", parents=[common], help="Show queue status.")
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=cmd_status)
+
+    p_ready = sub.add_parser(
+        "ready",
+        parents=[common],
+        help="Select a conflict-free wave of ready items for parallel dispatch.",
+    )
+    p_ready.add_argument("--max", type=int, default=None)
+    p_ready.add_argument("--allow-same-dir", action="store_true")
+    p_ready.add_argument("--json", action="store_true")
+    p_ready.set_defaults(func=cmd_ready)
 
     return parser
 
