@@ -280,6 +280,46 @@ class DispatchWaveTests(unittest.TestCase):
         herdr = self.herdr_log.read_text(encoding="utf-8").splitlines()
         self.assertIn("pane close pane-t1-backend", herdr)
 
+    def test_watchdog_stall_reports_reason_at_exact_boundary(self):
+        sys.path.insert(0, str(DISPATCH_WAVE.parent))
+        import dispatch_wave
+
+        reason = dispatch_wave.detect_watchdog_reason(
+            "still working...\n",
+            last_seen="still working...\n",
+            last_change=1000.0,
+            now=1002.0,
+            stall=2.0,
+        )
+        self.assertIn("critical stall", reason)
+        self.assertEqual(
+            dispatch_wave.detect_watchdog_reason(
+                "still working...\n",
+                last_seen="still working...\n",
+                last_change=1000.0,
+                now=1001.9,
+                stall=2.0,
+            ),
+            "",
+        )
+
+    def test_watchdog_stall_beats_timeout_with_frozen_pane(self):
+        result = self.run_wave(
+            "--ids", "t1",
+            "--timeout", "3",
+            "--watchdog-interval", "1",
+            "--watchdog-stall", "2",
+            behavior="complete:other",
+            text="still working...\n",
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        payload = json.loads(result.stdout)
+        entry = payload["results"][0]
+        self.assertEqual(entry["exit_code"], 125, entry)
+        self.assertIn("critical stall", entry["reason"])
+        herdr = self.herdr_log.read_text(encoding="utf-8").splitlines()
+        self.assertIn("pane close pane-t1-backend", herdr)
+
 
 if __name__ == "__main__":
     unittest.main()

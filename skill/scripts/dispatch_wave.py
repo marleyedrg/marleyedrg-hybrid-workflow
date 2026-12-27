@@ -207,8 +207,8 @@ def detect_watchdog_reason(pane_text: str, *, last_seen: str, last_change: float
     for key, count in counts.items():
         if count >= 2:
             return f"repetitive error loop (>=2) x{count}: {key[:160]}"
-    if last_seen and pane_text == last_seen and (now - last_change) > stall:
-        return f"critical stall: pane unchanged for {int(now - last_change)}s (> {stall}s)"
+    if last_seen and pane_text == last_seen and (now - last_change) >= stall:
+        return f"critical stall: pane unchanged for {int(now - last_change)}s (>= {stall}s)"
     return ""
 
 
@@ -281,7 +281,6 @@ def poll_wave(
                     continue
                 if not entry["last_seen"]:
                     entry["last_seen"] = pane_text
-                    entry["last_change"] = now
                 elif pane_text != entry["last_seen"]:
                     entry["last_seen"] = pane_text
                     entry["last_change"] = now
