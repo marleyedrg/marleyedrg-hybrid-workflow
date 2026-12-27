@@ -316,6 +316,37 @@ class WorktreeManagerTests(unittest.TestCase):
         self.assertFalse(Path(other["path"]).is_dir())
         self.assertTrue(feature_path.is_dir())
 
+    def test_integrate_zero_commits_fails_without_allow_empty(self):
+        self.create()
+        result = self.run_cli(
+            "integrate",
+            "--repo", str(self.repo),
+            "--id", "t4",
+            "--baseline", self.baseline,
+            "--json",
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("no commits ahead of baseline", result.stderr)
+        self.assertIn("hw/t4", result.stderr)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD").stdout.strip(), self.baseline)
+
+    def test_integrate_zero_commits_succeeds_with_allow_empty(self):
+        self.create()
+        result = self.run_cli(
+            "integrate",
+            "--repo", str(self.repo),
+            "--id", "t4",
+            "--baseline", self.baseline,
+            "--allow-empty",
+            "--json",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["status"], "integrated")
+        self.assertEqual(out["id"], "t4")
+        self.assertEqual(out["branch"], "hw/t4")
+        self.assertEqual(out["head"], self.baseline)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -264,6 +264,11 @@ def cmd_integrate(args: argparse.Namespace) -> int:
         raise WorktreeError(f"failed to list commits: {rev_out.stderr.strip()}", code=2)
     commits = [c.strip() for c in rev_out.stdout.splitlines() if c.strip()]
 
+    if not commits and not args.allow_empty:
+        raise WorktreeError(
+            f"no commits ahead of baseline on {branch}", code=1
+        )
+
     if not commits:
         head = resolve_commit(repo_real, "HEAD")
         payload = {
@@ -448,6 +453,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_integrate.add_argument(
         "--strategy", choices=("cherry-pick", "merge"), default=DEFAULT_STRATEGY
     )
+    p_integrate.add_argument("--allow-empty", action="store_true")
     p_integrate.add_argument("--json", action="store_true")
     p_integrate.set_defaults(func=cmd_integrate)
 
