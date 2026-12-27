@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "roles": {
+    "default": {
+      "description": "General default role; model and effort resolve from the dispatch mode.",
+      "worker": "deepseek",
+      "model": null,
+      "effort": null,
+      "skill": null,
+      "read_only": false
+    },
+    "backend": {
+      "description": "Backend implementation: invariants, strict contracts, minimal diff.",
+      "worker": "deepseek",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "effort": "low",
+      "skill": "backend",
+      "read_only": false
+    },
+    "ui": {
+      "description": "UI/CSS/layout/copy work with zero API logic changes.",
+      "worker": "deepseek",
+      "model": "meta/muse-ember-1.1",
+      "effort": "low",
+      "skill": "ui",
+      "read_only": false
+    },
+    "tests": {
+      "description": "Test coverage for every item in Cases; add-only, no skip/xfail.",
+      "worker": "deepseek",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "effort": "low",
+      "skill": "tests",
+      "read_only": false
+    },
+    "refactor": {
+      "description": "Surgical mechanical refactors with zero behavior change.",
+      "worker": "deepseek",
+      "model": "meta/muse-ember-1.1",
+      "effort": "off",
+      "skill": "refactor",
+      "read_only": false
+    },
+    "reviewer": {
+      "description": "Strictly read-only review against the plan with GO/RESHAPE/KILL verdict.",
+      "worker": "deepseek",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "effort": "medium",
+      "skill": "reviewer",
+      "read_only": true
+    }
+  }
+}
