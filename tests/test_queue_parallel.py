@@ -207,7 +207,7 @@ class QueueParallelTests(unittest.TestCase):
         self.add_item("t1", files="src/x.py")
         self.add_item("t2", files="src/y.py")
         self.add_item("t3", files="src/x.py")  # overlaps t1
-        result = self.run_queue("ready", "--max", "5", "--json")
+        result = self.run_queue("ready", "--max", "5", "--allow-same-dir", "--json")
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         wave_ids = [it["id"] for it in payload["wave"]]
@@ -256,6 +256,48 @@ class QueueParallelTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads(result.stdout)
         self.assertEqual(payload, {"wave": [], "skipped": []})
+
+    def test_ready_blocks_same_directory_by_default_and_allows_with_flag(self):
+        self.assertEqual(self.run_queue("init").returncode, 0)
+        self.add_item("t1", files="src/pkg/a.py")
+        self.add_item("t2", files="src/pkg/b.py")
+        result = self.run_queue("ready", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual([it["id"] for it in payload["wave"]], ["t1"])
+        skipped = {s["id"]: s["reason"] for s in payload["skipped"]}
+        self.assertIn("t2", skipped)
+        self.assertIn("same directory: src/pkg", skipped["t2"])
+
+        result = self.run_queue("ready", "--allow-same-dir", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads(result.stdout)
+        self.assertEqual([it["id"] for it in payload["wave"]], ["t1", "t2"])
+        self.assertEqual(payload["skipped"], [])
+
+    # -- concurrency: simultaneous start must elect exactly one winner ----
+
+    def test_parallel_start_exactly_one_wins(self):
+        self.assertEqual(self.run_queue("init").returncode, 0)
+        self.add_item("t0", files="src/t0.py")
+        n = 8
+        procs = [
+            subprocess.Popen(
+                [sys.executable, str(QUEUE_PY), "--state", str(self.state),
+                 "start", "--id", "t0", "--mode", "parallel"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(n)
+        ]
+        codes = []
+        for proc in procs:
+            proc.communicate()
+            codes.append(proc.returncode)
+        self.assertEqual(codes.count(0), 1, codes)
+        item = self.load_state()["items"][0]
+        self.assertEqual(item["status"], "running")
 
     # -- show --prompt role and worktree info ----------------------------
 

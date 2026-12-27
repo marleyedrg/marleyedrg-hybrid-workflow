@@ -112,7 +112,12 @@ def paths_overlap(a: str, b: str) -> bool:
     return a.startswith(b + "/") or b.startswith(a + "/")
 
 
-def items_overlap(item_a: dict[str, Any], item_b: dict[str, Any]) -> tuple[bool, list[str]]:
+def items_overlap(
+    item_a: dict[str, Any],
+    item_b: dict[str, Any],
+    *,
+    allow_same_dir: bool = True,
+) -> tuple[bool, list[str]]:
     reasons: list[str] = []
     file_hits: list[str] = []
     for fa in item_a.get("files", []):
@@ -121,6 +126,20 @@ def items_overlap(item_a: dict[str, Any], item_b: dict[str, Any]) -> tuple[bool,
                 file_hits.append(fa if fa == fb else f"{fa} <-> {fb}")
     if file_hits:
         reasons.append(f"files ({', '.join(dedupe_keep_order(file_hits))})")
+
+    if not allow_same_dir:
+        dirs_a = {
+            posixpath.dirname(f)
+            for f in item_a.get("files", [])
+            if posixpath.dirname(f) not in ("", ".", "/")
+        }
+        dirs_b = {
+            posixpath.dirname(f)
+            for f in item_b.get("files", [])
+            if posixpath.dirname(f) not in ("", ".", "/")
+        }
+        for shared in sorted(dirs_a & dirs_b):
+            reasons.append(f"same directory: {shared}")
 
     contracts_a = set(item_a.get("contracts", []))
     contracts_b = set(item_b.get("contracts", []))
@@ -164,15 +183,14 @@ def _state_lock(state_path: str, *, exclusive: bool = True):
         os.close(fd)
 
 
-def load_state(state_path: str) -> dict[str, Any]:
+def _read_state_unlocked(state_path: str) -> dict[str, Any]:
     if not os.path.exists(state_path):
         fail_cli(f"Queue file not found: {state_path}. Run 'init' first.")
-    with _state_lock(state_path, exclusive=False):
-        try:
-            with open(state_path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, json.JSONDecodeError) as exc:
-            fail_cli(f"Error reading state '{state_path}': {exc}")
+    try:
+        with open(state_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError) as exc:
+        fail_cli(f"Error reading state '{state_path}': {exc}")
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         fail_cli(f"Invalid format in '{state_path}'.")
     for item in data["items"]:
@@ -183,31 +201,52 @@ def load_state(state_path: str) -> dict[str, Any]:
     return data
 
 
-def save_state(state_path: str, data: dict[str, Any]) -> None:
+def _write_state_unlocked(state_path: str, data: dict[str, Any]) -> None:
     parent_dir = os.path.dirname(state_path)
     if parent_dir:
         os.makedirs(parent_dir, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=".tmp-hybrid-queue-",
+        suffix=".json",
+        dir=parent_dir or ".",
+        text=True,
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, ensure_ascii=False)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, state_path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
+def load_state(state_path: str) -> dict[str, Any]:
+    with _state_lock(state_path, exclusive=False):
+        return _read_state_unlocked(state_path)
+
+
+def save_state(state_path: str, data: dict[str, Any]) -> None:
     with _state_lock(state_path, exclusive=True):
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=".tmp-hybrid-queue-",
-            suffix=".json",
-            dir=parent_dir or ".",
-            text=True,
-        )
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, indent=2, ensure_ascii=False)
-                fh.write("\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp_path, state_path)
-        except Exception:
-            if os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            raise
+        _write_state_unlocked(state_path, data)
+
+
+@contextmanager
+def locked_state(state_path: str):
+    """Hold an exclusive flock over the full read -> modify -> write cycle.
+
+    The state is only persisted when the body exits without an exception.
+    """
+    with _state_lock(state_path, exclusive=True):
+        data = _read_state_unlocked(state_path)
+        yield data
+        _write_state_unlocked(state_path, data)
 
 
 def fail_cli(message: str, code: int = 1) -> None:
@@ -552,60 +591,59 @@ def cmd_init(args: argparse.Namespace) -> None:
 
 def cmd_add(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    lookup = items_by_id(data)
+    with locked_state(state_path) as data:
+        lookup = items_by_id(data)
 
-    item_id = args.id.strip()
-    if not item_id:
-        fail_cli("--id cannot be empty.")
-    if item_id in lookup:
-        fail_cli(f"An item with id '{item_id}' already exists.")
+        item_id = args.id.strip()
+        if not item_id:
+            fail_cli("--id cannot be empty.")
+        if item_id in lookup:
+            fail_cli(f"An item with id '{item_id}' already exists.")
 
-    files = parse_csv_list(args.files, normalize_paths=True)
-    if not files:
-        fail_cli("--files must contain at least one target file or path.")
+        files = parse_csv_list(args.files, normalize_paths=True)
+        if not files:
+            fail_cli("--files must contain at least one target file or path.")
 
-    contracts = parse_csv_list(args.contracts)
-    deps = parse_csv_list(args.deps)
-    for dep in deps:
-        if dep not in lookup:
-            fail_cli(f"Dependency '{dep}' does not exist in queue.")
+        contracts = parse_csv_list(args.contracts)
+        deps = parse_csv_list(args.deps)
+        for dep in deps:
+            if dep not in lookup:
+                fail_cli(f"Dependency '{dep}' does not exist in queue.")
 
-    acceptance = [cmd.strip() for cmd in args.acceptance if cmd.strip()]
-    if not acceptance:
-        fail_cli("--acceptance must contain at least one executable command.")
+        acceptance = [cmd.strip() for cmd in args.acceptance if cmd.strip()]
+        if not acceptance:
+            fail_cli("--acceptance must contain at least one executable command.")
 
-    initial_status = "awaiting_approval" if args.risk == "high" else "queued"
-    role = (getattr(args, "role", None) or DEFAULT_ROLE).strip() or DEFAULT_ROLE
-    valid_roles = _valid_roles()
-    if valid_roles is not None and role not in valid_roles:
-        fail_cli(
-            f"Invalid role '{role}' (use: {', '.join(sorted(valid_roles))})."
-        )
-    new_item: dict[str, Any] = {
-        "id": item_id,
-        "title": args.title.strip(),
-        "files": files,
-        "contracts": contracts,
-        "casos": [],
-        "deps": deps,
-        "acceptance": acceptance,
-        "risk": args.risk,
-        "role": role,
-        "parent": None,
-        "status": initial_status,
-        "mode": None,
-        "attempts": 0,
-        "worktree": None,
-        "branch": None,
-        "pane_id": None,
-        "notes": "",
-        "updated_at": now_iso(),
-    }
+        initial_status = "awaiting_approval" if args.risk == "high" else "queued"
+        role = (getattr(args, "role", None) or DEFAULT_ROLE).strip() or DEFAULT_ROLE
+        valid_roles = _valid_roles()
+        if valid_roles is not None and role not in valid_roles:
+            fail_cli(
+                f"Invalid role '{role}' (use: {', '.join(sorted(valid_roles))})."
+            )
+        new_item: dict[str, Any] = {
+            "id": item_id,
+            "title": args.title.strip(),
+            "files": files,
+            "contracts": contracts,
+            "casos": [],
+            "deps": deps,
+            "acceptance": acceptance,
+            "risk": args.risk,
+            "role": role,
+            "parent": None,
+            "status": initial_status,
+            "mode": None,
+            "attempts": 0,
+            "worktree": None,
+            "branch": None,
+            "pane_id": None,
+            "notes": "",
+            "updated_at": now_iso(),
+        }
 
-    overlap_warnings = apply_auto_dependencies(new_item, data["items"])
-    data["items"].append(new_item)
-    save_state(state_path, data)
+        overlap_warnings = apply_auto_dependencies(new_item, data["items"])
+        data["items"].append(new_item)
 
     print(f"Item '{item_id}' added with status '{initial_status}' (risk={args.risk}).")
     if overlap_warnings:
@@ -617,169 +655,166 @@ def cmd_add(args: argparse.Namespace) -> None:
 
 def cmd_approve(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    item = find_item(data, args.id)
-    if item["status"] != "awaiting_approval":
-        fail_cli(
-            f"Item '{item['id']}' is in '{item['status']}'; "
-            "only items in 'awaiting_approval' can be approved."
-        )
-    item["status"] = "queued"
-    item["updated_at"] = now_iso()
-    save_state(state_path, data)
+    with locked_state(state_path) as data:
+        item = find_item(data, args.id)
+        if item["status"] != "awaiting_approval":
+            fail_cli(
+                f"Item '{item['id']}' is in '{item['status']}'; "
+                "only items in 'awaiting_approval' can be approved."
+            )
+        item["status"] = "queued"
+        item["updated_at"] = now_iso()
     print(f"Item '{item['id']}' approved -> 'queued'.")
 
 
 def cmd_start(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    lookup = items_by_id(data)
-    item = find_item(data, args.id)
-    retry = bool(getattr(args, "retry", False))
-    current_attempts = int(item.get("attempts", 0) or 0)
-    has_prior = bool(item.get("baseline")) or current_attempts > 0
+    with locked_state(state_path) as data:
+        lookup = items_by_id(data)
+        item = find_item(data, args.id)
+        retry = bool(getattr(args, "retry", False))
+        current_attempts = int(item.get("attempts", 0) or 0)
+        has_prior = bool(item.get("baseline")) or current_attempts > 0
 
-    if retry:
-        if item["status"] == "done":
-            fail_cli(f"Cannot restart '{item['id']}': current status is 'done'.")
-        if item["status"] not in ("queued", "running", "validating", "failed") and not has_prior:
+        if retry:
+            if item["status"] == "done":
+                fail_cli(f"Cannot restart '{item['id']}': current status is 'done'.")
+            if item["status"] not in ("queued", "running", "validating", "failed") and not has_prior:
+                fail_cli(
+                    f"Cannot restart '{item['id']}': current status is '{item['status']}'."
+                )
+        elif item["status"] != "queued":
             fail_cli(
-                f"Cannot restart '{item['id']}': current status is '{item['status']}'."
+                f"Cannot start '{item['id']}': current status is '{item['status']}' "
+                "(requires 'queued')."
             )
-    elif item["status"] != "queued":
-        fail_cli(
-            f"Cannot start '{item['id']}': current status is '{item['status']}' "
-            "(requires 'queued')."
-        )
 
-    if not retry or item["status"] == "queued":
-        pending_deps = [
-            f"{dep}({lookup.get(dep, {}).get('status', 'missing')})"
-            for dep in item.get("deps", [])
-            if lookup.get(dep, {}).get("status") != "done"
+        if not retry or item["status"] == "queued":
+            pending_deps = [
+                f"{dep}({lookup.get(dep, {}).get('status', 'missing')})"
+                for dep in item.get("deps", [])
+                if lookup.get(dep, {}).get("status") != "done"
+            ]
+            if pending_deps:
+                fail_cli(
+                    f"Item '{item['id']}' is waiting on unfinished dependencies: {', '.join(pending_deps)}."
+                )
+
+        all_active = [
+            it for it in data["items"] if it.get("status") in ("running", "validating")
         ]
-        if pending_deps:
-            fail_cli(
-                f"Item '{item['id']}' is waiting on unfinished dependencies: {', '.join(pending_deps)}."
-            )
+        active = [it for it in all_active if it["id"] != item["id"]]
+        running = [it for it in active if it.get("status") == "running"]
+        mode = args.mode
+        if mode == "serial":
+            running_serial = [it["id"] for it in running if it.get("mode") == "serial"]
+            if running_serial:
+                fail_cli(
+                    f"Serial mode busy with: {', '.join(running_serial)}. "
+                    "Finish or move to 'validating' before starting another serial item."
+                )
+        else:
+            max_wt = int(data.get("max_parallel_worktrees", DEFAULT_MAX_WORKTREES))
+            running_wt = [it for it in running if it.get("mode") in ("worktree", "parallel")]
+            if len(running_wt) >= max_wt:
+                fail_cli(
+                    f"Parallel worktree limit reached ({len(running_wt)}/{max_wt}): "
+                    f"{', '.join(it['id'] for it in running_wt)}."
+                )
 
-    all_active = [
-        it for it in data["items"] if it.get("status") in ("running", "validating")
-    ]
-    active = [it for it in all_active if it["id"] != item["id"]]
-    running = [it for it in active if it.get("status") == "running"]
-    mode = args.mode
-    if mode == "serial":
-        running_serial = [it["id"] for it in running if it.get("mode") == "serial"]
-        if running_serial:
-            fail_cli(
-                f"Serial mode busy with: {', '.join(running_serial)}. "
-                "Finish or move to 'validating' before starting another serial item."
-            )
-    else:
-        max_wt = int(data.get("max_parallel_worktrees", DEFAULT_MAX_WORKTREES))
-        running_wt = [it for it in running if it.get("mode") in ("worktree", "parallel")]
-        if len(running_wt) >= max_wt:
-            fail_cli(
-                f"Parallel worktree limit reached ({len(running_wt)}/{max_wt}): "
-                f"{', '.join(it['id'] for it in running_wt)}."
-            )
+        for other in active:
+            overlaps, reasons = items_overlap(item, other)
+            if overlaps:
+                fail_cli(
+                    f"Conflict with {other.get('status', 'running')} item '{other['id']}': "
+                    f"{'; '.join(reasons)}."
+                )
 
-    for other in active:
-        overlaps, reasons = items_overlap(item, other)
-        if overlaps:
-            fail_cli(
-                f"Conflict with {other.get('status', 'running')} item '{other['id']}': "
-                f"{'; '.join(reasons)}."
-            )
-
-    baseline_raw = getattr(args, "baseline", None)
-    if baseline_raw is not None:
-        baseline_raw = baseline_raw.strip()
-        if not baseline_raw:
-            fail_cli("--baseline cannot be empty.", code=2)
-        repo = (getattr(args, "repo", None) or ".").strip() or "."
-        worktree_arg = args.worktree.strip() if args.worktree else None
-        check_repo = repo
-        if mode in ("worktree", "parallel") and worktree_arg:
-            check_repo = worktree_arg
-        if not retry:
-            status_proc = subprocess.run(
-                ["git", "-C", check_repo, "status", "--porcelain"],
+        baseline_raw = getattr(args, "baseline", None)
+        if baseline_raw is not None:
+            baseline_raw = baseline_raw.strip()
+            if not baseline_raw:
+                fail_cli("--baseline cannot be empty.", code=2)
+            repo = (getattr(args, "repo", None) or ".").strip() or "."
+            worktree_arg = args.worktree.strip() if args.worktree else None
+            check_repo = repo
+            if mode in ("worktree", "parallel") and worktree_arg:
+                check_repo = worktree_arg
+            if not retry:
+                status_proc = subprocess.run(
+                    ["git", "-C", check_repo, "status", "--porcelain"],
+                    capture_output=True,
+                    text=True,
+                )
+                if status_proc.returncode != 0:
+                    fail_cli(
+                        f"Error checking git in '{check_repo}': {status_proc.stderr.strip()}",
+                        code=2,
+                    )
+                if status_proc.stdout.strip():
+                    fail_cli("dirty working tree: commit or stash before starting", code=2)
+            rev_proc = subprocess.run(
+                ["git", "-C", repo, "rev-parse", "--verify", f"{baseline_raw}^{{commit}}"],
                 capture_output=True,
                 text=True,
             )
-            if status_proc.returncode != 0:
+            if rev_proc.returncode != 0:
+                fail_cli(f"invalid baseline: '{baseline_raw}'.", code=2)
+            item["baseline"] = rev_proc.stdout.strip()
+
+        if retry:
+            if item.get("baseline"):
+                print(
+                    f"rollback: git reset --hard {item['baseline']} "
+                    "&& git clean -fd (working branch only)"
+                )
+            next_attempt = current_attempts + 1
+            if next_attempt > MAX_ATTEMPTS:
                 fail_cli(
-                    f"Error checking git in '{check_repo}': {status_proc.stderr.strip()}",
+                    f"max {MAX_ATTEMPTS} attempts reached: replan slice (revision tNr2) "
+                    "or return to user",
                     code=2,
                 )
-            if status_proc.stdout.strip():
-                fail_cli("dirty working tree: commit or stash before starting", code=2)
-        rev_proc = subprocess.run(
-            ["git", "-C", repo, "rev-parse", "--verify", f"{baseline_raw}^{{commit}}"],
-            capture_output=True,
-            text=True,
-        )
-        if rev_proc.returncode != 0:
-            fail_cli(f"invalid baseline: '{baseline_raw}'.", code=2)
-        item["baseline"] = rev_proc.stdout.strip()
+            item["attempts"] = next_attempt
+        elif baseline_raw is not None and current_attempts == 0:
+            item["attempts"] = 1
 
-    if retry:
-        if item.get("baseline"):
-            print(
-                f"rollback: git reset --hard {item['baseline']} "
-                "&& git clean -fd (working branch only)"
-            )
-        next_attempt = current_attempts + 1
-        if next_attempt > MAX_ATTEMPTS:
-            fail_cli(
-                f"max {MAX_ATTEMPTS} attempts reached: replan slice (revision tNr2) "
-                "or return to user",
-                code=2,
-            )
-        item["attempts"] = next_attempt
-    elif baseline_raw is not None and current_attempts == 0:
-        item["attempts"] = 1
-
-    item["status"] = "running"
-    item["mode"] = mode
-    item["worktree"] = args.worktree.strip() if args.worktree else None
-    role_arg = getattr(args, "role", None)
-    if role_arg is not None and role_arg.strip():
-        role = role_arg.strip()
-        valid_roles = _valid_roles()
-        if valid_roles is not None and role not in valid_roles:
-            fail_cli(
-                f"Invalid role '{role}' (use: {', '.join(sorted(valid_roles))})."
-            )
-        item["role"] = role
-    elif not item.get("role"):
-        item["role"] = DEFAULT_ROLE
-    branch_arg = getattr(args, "branch", None)
-    if branch_arg is not None and branch_arg.strip():
-        item["branch"] = branch_arg.strip()
-    pane_arg = getattr(args, "pane_id", None)
-    if pane_arg is not None and pane_arg.strip():
-        item["pane_id"] = pane_arg.strip()
-    item["updated_at"] = now_iso()
-    save_state(state_path, data)
+        item["status"] = "running"
+        item["mode"] = mode
+        item["worktree"] = args.worktree.strip() if args.worktree else None
+        role_arg = getattr(args, "role", None)
+        if role_arg is not None and role_arg.strip():
+            role = role_arg.strip()
+            valid_roles = _valid_roles()
+            if valid_roles is not None and role not in valid_roles:
+                fail_cli(
+                    f"Invalid role '{role}' (use: {', '.join(sorted(valid_roles))})."
+                )
+            item["role"] = role
+        elif not item.get("role"):
+            item["role"] = DEFAULT_ROLE
+        branch_arg = getattr(args, "branch", None)
+        if branch_arg is not None and branch_arg.strip():
+            item["branch"] = branch_arg.strip()
+        pane_arg = getattr(args, "pane_id", None)
+        if pane_arg is not None and pane_arg.strip():
+            item["pane_id"] = pane_arg.strip()
+        item["updated_at"] = now_iso()
     wt_info = f", worktree={item['worktree']}" if item["worktree"] else ""
     print(f"Item '{item['id']}' started -> 'running' (mode={mode}{wt_info}).")
 
 
 def cmd_validating(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    item = find_item(data, args.id)
-    if item["status"] != "running":
-        fail_cli(
-            f"Item '{item['id']}' is in '{item['status']}'; "
-            "only 'running' items can move to 'validating'."
-        )
-    item["status"] = "validating"
-    item["updated_at"] = now_iso()
-    save_state(state_path, data)
+    with locked_state(state_path) as data:
+        item = find_item(data, args.id)
+        if item["status"] != "running":
+            fail_cli(
+                f"Item '{item['id']}' is in '{item['status']}'; "
+                "only 'running' items can move to 'validating'."
+            )
+        item["status"] = "validating"
+        item["updated_at"] = now_iso()
     print(
         f"Item '{item['id']}' -> 'validating'. "
         "Review the git diff and run the acceptance criteria in the sandbox: "
@@ -794,31 +829,30 @@ def cmd_validating(args: argparse.Namespace) -> None:
 
 def cmd_done(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    item = find_item(data, args.id)
-    if item["status"] != "validating" and not args.force:
-        fail_cli(
-            f"Item '{item['id']}' is in '{item['status']}'; "
-            "move to 'validating' and run the tests in the sandbox before finishing "
-            "(or use --force)."
-        )
-    if item["status"] == "done":
-        print(f"Item '{item['id']}' was already 'done'.")
-        return
-    if item.get("baseline") and not item.get("recorded"):
-        fail_cli(
-            f"Item '{item['id']}' has a baseline and requires 'record' (with contracts/deviations) "
-            "or 'record --none' before 'done'.",
-            code=2,
-        )
+    with locked_state(state_path) as data:
+        item = find_item(data, args.id)
+        if item["status"] != "validating" and not args.force:
+            fail_cli(
+                f"Item '{item['id']}' is in '{item['status']}'; "
+                "move to 'validating' and run the tests in the sandbox before finishing "
+                "(or use --force)."
+            )
+        if item["status"] == "done":
+            print(f"Item '{item['id']}' was already 'done'.")
+            return
+        if item.get("baseline") and not item.get("recorded"):
+            fail_cli(
+                f"Item '{item['id']}' has a baseline and requires 'record' (with contracts/deviations) "
+                "or 'record --none' before 'done'.",
+                code=2,
+            )
 
-    item["status"] = "done"
-    commit = getattr(args, "commit", None)
-    if commit is not None:
-        item["commit"] = commit.strip() or None
-    item["updated_at"] = now_iso()
-    data["slices_since_compact"] = int(data.get("slices_since_compact", 0)) + 1
-    save_state(state_path, data)
+        item["status"] = "done"
+        commit = getattr(args, "commit", None)
+        if commit is not None:
+            item["commit"] = commit.strip() or None
+        item["updated_at"] = now_iso()
+        data["slices_since_compact"] = int(data.get("slices_since_compact", 0)) + 1
 
     lookup = items_by_id(data)
     unblocked = [
@@ -854,67 +888,65 @@ def cmd_done(args: argparse.Namespace) -> None:
 
 def cmd_fail(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    item = find_item(data, args.id)
-    if item["status"] not in ("running", "validating"):
-        fail_cli(
-            f"Item '{item['id']}' is in '{item['status']}'; "
-            "failure can only be recorded in 'running' or 'validating'."
-        )
+    with locked_state(state_path) as data:
+        item = find_item(data, args.id)
+        if item["status"] not in ("running", "validating"):
+            fail_cli(
+                f"Item '{item['id']}' is in '{item['status']}'; "
+                "failure can only be recorded in 'running' or 'validating'."
+            )
 
-    reason = args.reason.strip()
-    if not reason:
-        fail_cli("--reason cannot be empty.")
+        reason = args.reason.strip()
+        if not reason:
+            fail_cli("--reason cannot be empty.")
 
-    current_attempts = int(item.get("attempts", 0) or 0)
-    if item.get("baseline"):
-        item["attempts"] = max(current_attempts, 1)
-    else:
-        item["attempts"] = current_attempts + 1
-    item["mode"] = None
-    item["worktree"] = None
-    item["updated_at"] = now_iso()
-    append_note(item, f"[attempt {item['attempts']}] {reason}")
+        current_attempts = int(item.get("attempts", 0) or 0)
+        if item.get("baseline"):
+            item["attempts"] = max(current_attempts, 1)
+        else:
+            item["attempts"] = current_attempts + 1
+        item["mode"] = None
+        item["worktree"] = None
+        item["updated_at"] = now_iso()
+        append_note(item, f"[attempt {item['attempts']}] {reason}")
 
-    if item.get("baseline"):
-        print(
-            f"rollback: git reset --hard {item['baseline']} "
-            "(working branch only)"
-        )
+        if item.get("baseline"):
+            print(
+                f"rollback: git reset --hard {item['baseline']} "
+                "(working branch only)"
+            )
 
-    if item["attempts"] < MAX_ATTEMPTS:
-        item["status"] = "queued"
-        save_state(state_path, data)
-        remaining = MAX_ATTEMPTS - item["attempts"]
-        print(
-            f"Failure recorded on '{item['id']}' ({item['attempts']}/{MAX_ATTEMPTS}); "
-            f"returned to 'queued' ({remaining} attempts remaining)."
-        )
-        return
+        if item["attempts"] < MAX_ATTEMPTS:
+            item["status"] = "queued"
+            remaining = MAX_ATTEMPTS - item["attempts"]
+            print(
+                f"Failure recorded on '{item['id']}' ({item['attempts']}/{MAX_ATTEMPTS}); "
+                f"returned to 'queued' ({remaining} attempts remaining)."
+            )
+            return
 
-    item["status"] = "blocked"
-    newly_blocked: list[str] = []
-    frontier = [item["id"]]
-    seen = {item["id"]}
-    while frontier:
-        current = frontier.pop(0)
-        for other in data["items"]:
-            if other["id"] in seen:
-                continue
-            if other.get("status") == "done":
-                continue
-            if current in other.get("deps", []):
-                seen.add(other["id"])
-                frontier.append(other["id"])
-                if other.get("status") != "blocked":
-                    other["status"] = "blocked"
-                    other["mode"] = None
-                    other["worktree"] = None
-                    other["updated_at"] = now_iso()
-                    append_note(other, f"blocked by failure in {current}")
-                    newly_blocked.append(other["id"])
+        item["status"] = "blocked"
+        newly_blocked: list[str] = []
+        frontier = [item["id"]]
+        seen = {item["id"]}
+        while frontier:
+            current = frontier.pop(0)
+            for other in data["items"]:
+                if other["id"] in seen:
+                    continue
+                if other.get("status") == "done":
+                    continue
+                if current in other.get("deps", []):
+                    seen.add(other["id"])
+                    frontier.append(other["id"])
+                    if other.get("status") != "blocked":
+                        other["status"] = "blocked"
+                        other["mode"] = None
+                        other["worktree"] = None
+                        other["updated_at"] = now_iso()
+                        append_note(other, f"blocked by failure in {current}")
+                        newly_blocked.append(other["id"])
 
-    save_state(state_path, data)
     print(f"Item '{item['id']}' reached {MAX_ATTEMPTS} failures -> 'blocked' (needs 'replan').")
     if newly_blocked:
         print("Dependents blocked in cascade: " + ", ".join(newly_blocked))
@@ -922,79 +954,78 @@ def cmd_fail(args: argparse.Namespace) -> None:
 
 def cmd_replan(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    lookup = items_by_id(data)
-    item = find_item(data, args.id)
-
-    if item["status"] == "done":
-        fail_cli(f"Item '{item['id']}' is already 'done'.")
-
-    if args.title is not None:
-        title = args.title.strip()
-        if not title:
-            fail_cli("--title cannot be empty.")
-        item["title"] = title
-    if args.files is not None:
-        files = parse_csv_list(args.files, normalize_paths=True)
-        if not files:
-            fail_cli("--files must contain at least one valid path.")
-        item["files"] = files
-    if args.contracts is not None:
-        item["contracts"] = parse_csv_list(args.contracts)
-    if args.deps is not None:
-        deps = parse_csv_list(args.deps)
-        for dep in deps:
-            if dep == item["id"]:
-                fail_cli("Item cannot depend on itself.")
-            if dep not in lookup:
-                fail_cli(f"Dependency '{dep}' does not exist in queue.")
-            if depends_on_transitively(dep, item["id"], lookup):
-                fail_cli(f"Dependency '{dep}' would create a cycle with '{item['id']}'.")
-        item["deps"] = deps
-    if args.acceptance:
-        acceptance = [cmd.strip() for cmd in args.acceptance if cmd.strip()]
-        if not acceptance:
-            fail_cli("--acceptance cannot contain only empty strings.")
-        item["acceptance"] = acceptance
-    if args.risk is not None:
-        item["risk"] = args.risk
-
-    item["attempts"] = 0
-    item["mode"] = None
-    item["worktree"] = None
-    item["status"] = "awaiting_approval" if item["risk"] == "high" else "queued"
-    item["updated_at"] = now_iso()
-    append_note(item, f"[replan] reset to '{item['status']}'")
-
-    overlap_warnings = apply_auto_dependencies(item, data["items"])
-
-    unblocked_dependents: list[str] = []
-    changed = True
-    while changed:
-        changed = False
+    with locked_state(state_path) as data:
         lookup = items_by_id(data)
-        for other in data["items"]:
-            if other["id"] == item["id"]:
-                continue
-            if other.get("status") != "blocked":
-                continue
-            if int(other.get("attempts", 0)) >= MAX_ATTEMPTS:
-                continue
-            if item["id"] not in other.get("deps", []) and not any(
-                dep in unblocked_dependents for dep in other.get("deps", [])
-            ):
-                continue
-            if any(lookup.get(dep, {}).get("status") == "blocked" for dep in other.get("deps", [])):
-                continue
-            other["status"] = (
-                "awaiting_approval" if other.get("risk") == "high" else "queued"
-            )
-            other["updated_at"] = now_iso()
-            append_note(other, f"[replan] unblocked after replan of {item['id']}")
-            unblocked_dependents.append(other["id"])
-            changed = True
+        item = find_item(data, args.id)
 
-    save_state(state_path, data)
+        if item["status"] == "done":
+            fail_cli(f"Item '{item['id']}' is already 'done'.")
+
+        if args.title is not None:
+            title = args.title.strip()
+            if not title:
+                fail_cli("--title cannot be empty.")
+            item["title"] = title
+        if args.files is not None:
+            files = parse_csv_list(args.files, normalize_paths=True)
+            if not files:
+                fail_cli("--files must contain at least one valid path.")
+            item["files"] = files
+        if args.contracts is not None:
+            item["contracts"] = parse_csv_list(args.contracts)
+        if args.deps is not None:
+            deps = parse_csv_list(args.deps)
+            for dep in deps:
+                if dep == item["id"]:
+                    fail_cli("Item cannot depend on itself.")
+                if dep not in lookup:
+                    fail_cli(f"Dependency '{dep}' does not exist in queue.")
+                if depends_on_transitively(dep, item["id"], lookup):
+                    fail_cli(f"Dependency '{dep}' would create a cycle with '{item['id']}'.")
+            item["deps"] = deps
+        if args.acceptance:
+            acceptance = [cmd.strip() for cmd in args.acceptance if cmd.strip()]
+            if not acceptance:
+                fail_cli("--acceptance cannot contain only empty strings.")
+            item["acceptance"] = acceptance
+        if args.risk is not None:
+            item["risk"] = args.risk
+
+        item["attempts"] = 0
+        item["mode"] = None
+        item["worktree"] = None
+        item["status"] = "awaiting_approval" if item["risk"] == "high" else "queued"
+        item["updated_at"] = now_iso()
+        append_note(item, f"[replan] reset to '{item['status']}'")
+
+        overlap_warnings = apply_auto_dependencies(item, data["items"])
+
+        unblocked_dependents: list[str] = []
+        changed = True
+        while changed:
+            changed = False
+            lookup = items_by_id(data)
+            for other in data["items"]:
+                if other["id"] == item["id"]:
+                    continue
+                if other.get("status") != "blocked":
+                    continue
+                if int(other.get("attempts", 0)) >= MAX_ATTEMPTS:
+                    continue
+                if item["id"] not in other.get("deps", []) and not any(
+                    dep in unblocked_dependents for dep in other.get("deps", [])
+                ):
+                    continue
+                if any(lookup.get(dep, {}).get("status") == "blocked" for dep in other.get("deps", [])):
+                    continue
+                other["status"] = (
+                    "awaiting_approval" if other.get("risk") == "high" else "queued"
+                )
+                other["updated_at"] = now_iso()
+                append_note(other, f"[replan] unblocked after replan of {item['id']}")
+                unblocked_dependents.append(other["id"])
+                changed = True
+
     print(f"Item '{item['id']}' replanned -> '{item['status']}' (attempts=0).")
     if overlap_warnings:
         print(
@@ -1007,24 +1038,23 @@ def cmd_replan(args: argparse.Namespace) -> None:
 
 def cmd_record(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    item = find_item(data, args.id)
-    if item["status"] not in ("running", "validating"):
-        fail_cli(
-            f"Item '{item['id']}' is in '{item['status']}'; "
-            "record can only be registered in 'running' or 'validating'."
-        )
+    with locked_state(state_path) as data:
+        item = find_item(data, args.id)
+        if item["status"] not in ("running", "validating"):
+            fail_cli(
+                f"Item '{item['id']}' is in '{item['status']}'; "
+                "record can only be registered in 'running' or 'validating'."
+            )
 
-    contracts = [c.strip() for c in (args.contract or []) if c.strip()]
-    deviations = [d.strip() for d in (args.deviation or []) if d.strip()]
-    if not args.none and not contracts and not deviations:
-        fail_cli("Provide --contract, --deviation, or --none.")
+        contracts = [c.strip() for c in (args.contract or []) if c.strip()]
+        deviations = [d.strip() for d in (args.deviation or []) if d.strip()]
+        if not args.none and not contracts and not deviations:
+            fail_cli("Provide --contract, --deviation, or --none.")
 
-    item["actual_contracts"] = contracts
-    item["deviations"] = deviations
-    item["recorded"] = True
-    item["updated_at"] = now_iso()
-    save_state(state_path, data)
+        item["actual_contracts"] = contracts
+        item["deviations"] = deviations
+        item["recorded"] = True
+        item["updated_at"] = now_iso()
     print(
         f"Record registered on '{item['id']}': contracts={len(contracts)}, "
         f"deviations={len(deviations)}."
@@ -1033,10 +1063,9 @@ def cmd_record(args: argparse.Namespace) -> None:
 
 def cmd_compacted(args: argparse.Namespace) -> None:
     state_path = resolve_state_path(args)
-    data = load_state(state_path)
-    data["slices_since_compact"] = 0
-    data["compacted_at"] = now_iso()
-    save_state(state_path, data)
+    with locked_state(state_path) as data:
+        data["slices_since_compact"] = 0
+        data["compacted_at"] = now_iso()
     print("Compaction registered: slices_since_compact=0.")
 
 
@@ -1136,9 +1165,12 @@ def cmd_ready(args: argparse.Namespace) -> None:
             skipped.append({"id": item_id, "reason": "wave limit reached"})
             continue
 
+        allow_same_dir = bool(getattr(args, "allow_same_dir", False))
         conflict: list[str] = []
         for other in active:
-            overlaps, reasons = items_overlap(item, other)
+            overlaps, reasons = items_overlap(
+                item, other, allow_same_dir=allow_same_dir
+            )
             if overlaps:
                 conflict.append(f"{other['id']} ({'; '.join(reasons)})")
         if conflict:
@@ -1152,7 +1184,9 @@ def cmd_ready(args: argparse.Namespace) -> None:
 
         wave_conflict: list[str] = []
         for other in wave:
-            overlaps, reasons = items_overlap(item, other)
+            overlaps, reasons = items_overlap(
+                item, other, allow_same_dir=allow_same_dir
+            )
             if overlaps:
                 wave_conflict.append(f"{other['id']} ({'; '.join(reasons)})")
         if wave_conflict:
