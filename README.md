@@ -25,7 +25,10 @@ Think of the repo as a small workshop. Every tool has one obvious job:
 
 | Piece | Workshop analogy | What it actually does |
 | --- | --- | --- |
-| `bin/herdr-dispatch` | **Pneumatic tube** | Opens a fresh terminal pane via `herdr`, hands the Executor a lean prompt (plan path + slice + one non-obvious constraint), waits for it to finish, and closes the pane (`--close`). |
+| `bin/herdr-dispatch` | **Pneumatic tube** | Opens a fresh terminal pane via `herdr`, hands the Executor a lean prompt (plan path + slice + one non-obvious constraint), waits for it to finish, and closes the pane (`--close`). v2: `--role`/`--name`/`--done-file` for role-based, non-blocking parallel dispatch. |
+| `skill/scripts/roles.py` (+ `skill/roles/`) | **Casting board** | The v2 Role Registry: built-in roles (`default`, `backend`, `ui`, `tests`, `refactor`, `reviewer`) pin worker/model/effort plus a role micro-skill; env and `~/.config/hybrid-workflow/roles/` override them. |
+| `skill/scripts/worktree.py` | **Isolated workbenches** | Creates per-slice git worktrees (`hw/<id>` branches) outside the repo, reports status, and cherry-pick-integrates finished slices back to `main` (auto-abort on conflict). |
+| `skill/scripts/dispatch_wave.py` | **Wave conductor** | The v2 parallel orchestrator: picks a conflict-free wave via `queue.py ready`, gives each slice its own worktree + pane, and watches them all with a per-pane watchdog. |
 | `rules/global-rule.md` | **House rules on the wall** | Keeps the Planner read-only and sets the ground rules for `GEMINI.md`, `CLAUDE.md`, or `AGENTS.md`. |
 | `skill/SKILL.core.md` | **Pocket cheat sheet** | The compact rules the Planner loads by default so it doesn't waste context before the work even starts. |
 | `skill/SKILL.md` | **Full shop manual** | The complete runbook for bigger jobs (4+ files or 2+ modules), loaded only when needed. |
@@ -48,6 +51,23 @@ Not every job needs a full blueprint. You don't call a structural engineer to ha
 
 2. **`normal` (Planner-first) — the full bench**
    Used for `medium`/`high` risk, bug fixes or logic changes, ambiguous requests, or anything spanning 4+ files / 2+ modules (or anytime you type `normal`, `no-ef`, or `/plan`). The Planner breaks the work into small slices, queues them with `queue.py`, inspects each one with `scope_check.py`, and asks you to `/compact` between chunks so the drafting table stays clear.
+
+### v2: roles & parallel waves
+
+v2 adds a **Role Registry** (`roles.py`) and **parallel waves**. A slice can declare `**Role:** backend|ui|tests|refactor|reviewer` to pin its Executor's worker/model/effort and inject a role micro-skill (`herdr-dispatch --role <role>`), and independent slices can run **side by side** — each in its own git worktree (`worktree.py`, branch `hw/<id>`) and its own pane.
+
+```bash
+# pick a conflict-free wave (deps done, no shared files/contracts)
+python3 skill/scripts/queue.py --state "$STATE" ready --max 3 --json
+
+# dispatch the whole wave in parallel (per-pane watchdog aborts only a stalled pane)
+python3 skill/scripts/dispatch_wave.py --state "$STATE" --repo . --plan "$PLAN" --auto --max 3
+
+# integrate one slice back to main (cherry-pick; aborts cleanly on conflict)
+python3 skill/scripts/worktree.py integrate --repo . --id t1
+```
+
+Then re-run the slice's `Accept` on `main` before `queue.py done` — a green worktree does not prove the integrated tree is green. Note that worktrees only contain tracked files: gitignored files (`.env`, `node_modules`, `.venv`) must be symlinked or installed inside the worktree first. And some slices should **never** run in parallel: anything sharing a database or fixed ports, migrations, lockfile changes, or a tight shared API rate-limit stays serial.
 
 ---
 
@@ -135,6 +155,16 @@ herdr-dispatch --wait --close <target_dir> "<prompt>"
 
 # Heavy slice pinned to a stronger worker with a longer timeout
 herdr-dispatch --wait --risk high --worker codex --timeout 900 --close <target_dir> "<prompt>"
+
+# v2: role-based, non-blocking dispatch (used by dispatch_wave.py in parallel waves)
+herdr-dispatch --role backend --name t1-backend --done-file /tmp/t1.done <target_dir> "<prompt>"
+
+# v2: inspect/override the Role Registry, and run a manual parallel slice's lifecycle
+python3 skill/scripts/roles.py list --json
+python3 skill/scripts/roles.py resolve backend --mode normal --json
+python3 skill/scripts/worktree.py create --repo . --id t1 --baseline <sha>
+python3 skill/scripts/worktree.py integrate --repo . --id t1   # then re-run Accept on main
+python3 skill/scripts/worktree.py cleanup --repo . --id t1 --delete-branch
 ```
 
 Leave off `--close` only when you want to keep the Executor's pane open to poke around.
@@ -153,7 +183,11 @@ bin/herdr-dispatch           multi-AI dispatch via herdr pane
 rules/global-rule.md         Planner global rule (GEMINI.md/CLAUDE.md/AGENTS.md)
 skill/SKILL.core.md          compact rules loaded by default
 skill/SKILL.md               full workflow runbook (on demand)
-skill/scripts/queue.py       batch queue and slice state locks
+skill/scripts/queue.py       batch queue, slice state locks, ready-wave selection
+skill/scripts/roles.py       v2 Role Registry (worker/model/effort/skill per role)
+skill/scripts/worktree.py    v2 isolated per-slice git worktree manager
+skill/scripts/dispatch_wave.py v2 parallel wave orchestrator (per-pane watchdog)
+skill/roles/                 v2 role micro-skills (backend/ui/tests/refactor/reviewer)
 skill/scripts/hook_guard.py  queue lifecycle hook
 skill/scripts/scope_check.py scope, test-integrity, and --red checks
 skill/scripts/token_audit.py read-only transcript token audit
